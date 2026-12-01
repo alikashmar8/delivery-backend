@@ -157,6 +157,9 @@ describe('driver request recovery (storage/transport boundaries mocked, not devi
     };
     await persistPending(adapter, uploaded);
     expect(await readPending(adapter, 'owner')).toEqual(uploaded);
+    const expiring = { ...uploaded, expiresAt: '2026-11-24T15:05:00Z' };
+    await persistPending(adapter, expiring);
+    expect(await readPending(adapter, 'owner')).toEqual(expiring);
   });
   it('validates cash without float conversion, including large values and overpayment', () => {
     expect(cashAmount('9007199254740993', '9007199254740993')).toBe(
