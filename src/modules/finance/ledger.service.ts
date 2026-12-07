@@ -87,13 +87,17 @@ export class LedgerService {
       occurredAt: new Date(event.occurredAt),
     });
     const referenceType =
-      event.kind === 'priced' || event.kind === 'collection'
+      event.kind === 'priced' ||
+      event.kind === 'collection' ||
+      event.kind === 'completion'
         ? 'delivery'
-        : event.kind === 'charge'
-          ? 'charge'
-          : event.kind === 'settlement'
-            ? 'settlement'
-            : 'adjustment';
+        : event.kind === 'receipt'
+          ? 'payment'
+          : event.kind === 'charge'
+            ? 'charge'
+            : event.kind === 'settlement'
+              ? 'settlement'
+              : 'adjustment';
     const entries =
       event.entries.length === 0
         ? []

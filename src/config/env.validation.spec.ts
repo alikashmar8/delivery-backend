@@ -14,6 +14,7 @@ function baseProductionEnv(overrides: Record<string, string> = {}) {
     DB_PASSWORD: 'a-real-managed-secret-value',
     JWT_ACCESS_SECRET: REAL_ACCESS_SECRET,
     JWT_REFRESH_SECRET: REAL_REFRESH_SECRET,
+    REDIS_PASSWORD: 'a-real-redis-secret-value',
     ...overrides,
   };
 }
@@ -48,6 +49,33 @@ describe('validateEnvironment', () => {
         }),
       ),
     ).toThrow(/JWT_ACCESS_SECRET/);
+  });
+
+  it('requires a non-placeholder Redis password in production only', () => {
+    expect(() =>
+      validateEnvironment(baseProductionEnv({ REDIS_PASSWORD: '' })),
+    ).toThrow(/REDIS_PASSWORD/);
+    expect(() =>
+      validateEnvironment(baseProductionEnv({ REDIS_PASSWORD: 'change-me' })),
+    ).toThrow(/REDIS_PASSWORD/);
+    expect(() =>
+      validateEnvironment({
+        ...baseProductionEnv(),
+        APP_ENV: 'development',
+        REDIS_PASSWORD: '',
+      }),
+    ).not.toThrow();
+  });
+
+  it('accepts TRUST_PROXY only as a small hop count', () => {
+    expect(() =>
+      validateEnvironment(baseProductionEnv({ TRUST_PROXY: '1' })),
+    ).not.toThrow();
+    for (const value of ['true', '0', '-1', '10', 'loopback']) {
+      expect(() =>
+        validateEnvironment(baseProductionEnv({ TRUST_PROXY: value })),
+      ).toThrow(/TRUST_PROXY/);
+    }
   });
 
   it('rejects equal access and refresh secrets', () => {
@@ -127,5 +155,26 @@ describe('validateEnvironment', () => {
     expect(() =>
       validateEnvironment(baseProductionEnv({ CORS_ORIGINS: corsOrigins })),
     ).toThrow(/CORS_ORIGINS/);
+  });
+  it('requires a region for configured POD storage and HTTPS without embedded credentials in production', () => {
+    expect(() =>
+      validateEnvironment(baseProductionEnv({ POD_S3_BUCKET: 'private-pod' })),
+    ).toThrow(/POD_S3_REGION/);
+    expect(() =>
+      validateEnvironment(
+        baseProductionEnv({
+          POD_S3_BUCKET: 'private-pod',
+          POD_S3_REGION: 'us-east-1',
+        }),
+      ),
+    ).not.toThrow();
+    for (const endpoint of [
+      'http://storage.example.test',
+      'https://user:password@storage.example.test',
+      'https://storage.example.test/path',
+    ])
+      expect(() =>
+        validateEnvironment(baseProductionEnv({ POD_S3_ENDPOINT: endpoint })),
+      ).toThrow();
   });
 });

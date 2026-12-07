@@ -33,7 +33,10 @@ export const TRANSITIONS: Record<DeliveryStatus, TransitionRule> = {
     [DeliveryStatus.DELIVERED]: ['driver'],
     [DeliveryStatus.FAILED]: ['driver', 'admin'],
   },
-  [DeliveryStatus.DELIVERED]: {},
+  [DeliveryStatus.DELIVERED]: {
+    [DeliveryStatus.COMPLETED]: ['system'],
+  },
+  [DeliveryStatus.COMPLETED]: {},
   [DeliveryStatus.FAILED]: {
     [DeliveryStatus.RESCHEDULED]: ['admin'],
     [DeliveryStatus.RETURNED]: ['driver', 'admin'],

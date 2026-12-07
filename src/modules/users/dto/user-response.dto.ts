@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { DriverProfile } from '../entities/driver-profile.entity';
 import { DriverProfileResponseDto } from './driver-response.dto';
+import { AdminRole } from '../entities/admin-role-assignment.entity';
 import { User } from '../entities/user.entity';
 
 export class AuthenticatedUserResponseDto {
@@ -30,6 +31,9 @@ export class AuthenticatedUserResponseDto {
 }
 
 export class UserSummaryResponseDto extends AuthenticatedUserResponseDto {
+  @ApiProperty({ enum: AdminRole, isArray: true })
+  adminRoles!: AdminRole[];
+
   @ApiProperty({
     type: () => DriverProfileResponseDto,
     nullable: true,
@@ -55,9 +59,11 @@ export function toAuthenticatedUserResponse(
 export function toUserSummaryResponse(
   user: User,
   driverProfile: DriverProfile | null,
+  adminRoles: AdminRole[],
 ): UserSummaryResponseDto {
   return {
     ...toAuthenticatedUserResponse(user),
+    adminRoles,
     driverProfile: driverProfile
       ? {
           id: driverProfile.id,

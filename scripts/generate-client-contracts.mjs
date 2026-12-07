@@ -19,6 +19,7 @@ const destinations = [
   'admin-web/src/api/openapi.d.ts',
   'customer-web/src/api/openapi.d.ts',
   'delivery-mobile/src/api/openapi.d.ts',
+  'customer-mobile/src/api/openapi.d.ts',
 ];
 
 for (const relativeDestination of destinations) {

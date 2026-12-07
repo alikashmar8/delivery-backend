@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, Repository, type EntityManager } from 'typeorm';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import {
   BusinessMember,
@@ -84,8 +84,8 @@ export class ZonesService {
     return zone;
   }
 
-  async findById(id: string): Promise<DeliveryZone> {
-    const zone = await this.repo.findOne({ where: { id } });
+  async findById(id: string, repository = this.repo): Promise<DeliveryZone> {
+    const zone = await repository.findOne({ where: { id } });
     if (!zone) throw new NotFoundException('Zone not found');
     return zone;
   }
@@ -94,8 +94,10 @@ export class ZonesService {
     lng: number,
     lat: number,
     businessId?: string | null,
+    manager?: EntityManager,
   ): Promise<DeliveryZone | null> {
-    const result: Array<{ id: string }> = await this.repo.query(
+    const repository = manager?.getRepository(DeliveryZone) ?? this.repo;
+    const result: Array<{ id: string }> = await repository.query(
       `SELECT id
          FROM delivery_zones
         WHERE active = true
@@ -111,7 +113,7 @@ export class ZonesService {
         LIMIT 1`,
       [lng, lat, businessId ?? null],
     );
-    return result[0] ? await this.findById(result[0].id) : null;
+    return result[0] ? await this.findById(result[0].id, repository) : null;
   }
 
   async update(

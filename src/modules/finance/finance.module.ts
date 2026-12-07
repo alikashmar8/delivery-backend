@@ -3,6 +3,10 @@ import { LedgerEntry } from './entities/ledger-entry.entity';
 import { LedgerEvent } from './entities/ledger-event.entity';
 import { LedgerService } from './ledger.service';
 import { Module } from '@nestjs/common';
+import { CodCloseoutController } from './cod-closeout.controller';
+import { CodCloseoutService } from './cod-closeout.service';
+import { DriverChargesController } from './driver-charges.controller';
+import { DriverChargesService } from './driver-charges.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuditModule } from '../audit/audit.module';
 import { AdminRoleAssignment } from '../users/entities/admin-role-assignment.entity';
@@ -27,8 +31,17 @@ import { FinanceService } from './finance.service';
       DriverPlanAssignment,
     ]),
   ],
-  controllers: [FinanceController],
-  providers: [FinanceService, LedgerService],
+  controllers: [
+    FinanceController,
+    CodCloseoutController,
+    DriverChargesController,
+  ],
+  providers: [
+    FinanceService,
+    LedgerService,
+    CodCloseoutService,
+    DriverChargesService,
+  ],
   exports: [FinanceService, LedgerService],
 })
 export class FinanceModule {}

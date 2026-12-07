@@ -17,6 +17,7 @@ describe('transactional stabilization', () => {
       save: vi.fn().mockResolvedValue({ id: 'business-id' }),
     };
     const memberRepo = {
+      exists: vi.fn().mockResolvedValue(true),
       create: vi.fn((value) => value),
       save: vi.fn().mockRejectedValue(new Error('member insert failed')),
     };

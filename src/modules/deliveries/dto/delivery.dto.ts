@@ -19,8 +19,10 @@ import {
   Min,
   MinLength,
   ValidateNested,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
+import { FeePayer } from '../../../common/money/fee-payer';
 import { DeliveryStatus, PaymentMethod } from '../entities/delivery.entity';
 
 const MONEY_PATTERN = /^(0|[1-9]\d*)$/;
@@ -156,15 +158,27 @@ export class PickupAddressDto {
   contactPhone?: string;
 }
 
-export class CreateDeliveryDto {
+export class DeliveryQuoteRequestDto {
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @IsUUID()
   businessId?: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Admin only (ADR-45): the customer who owns the order. Defaults to the caller.',
+  })
+  @IsOptional()
+  @IsUUID()
+  senderUserId?: string;
   @ApiPropertyOptional({ enum: PaymentMethod, default: PaymentMethod.COD })
   @IsOptional()
   @IsEnum(PaymentMethod)
   paymentMethod?: PaymentMethod;
+  @ApiPropertyOptional({ enum: FeePayer })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsEnum(FeePayer)
+  feePayer?: FeePayer;
   @ApiPropertyOptional({ enum: ['USD'] })
   @IsOptional()
   @IsIn(['USD'])
@@ -205,6 +219,27 @@ export class CreateDeliveryDto {
   @ValidateNested()
   @Type(() => PickupAddressDto)
   pickupAddress!: PickupAddressDto;
+}
+
+export class CreateDeliveryDto extends DeliveryQuoteRequestDto {
+  @ApiPropertyOptional({
+    pattern: '^[0-9a-f]{64}$',
+    description: 'Confirms the previewed commercial terms',
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^[0-9a-f]{64}$/)
+  quoteFingerprint?: string;
+}
+
+export class DispatchQueueQueryDto extends PaginationQueryDto {
+  @ApiPropertyOptional({
+    maxLength: 50,
+    description: 'Find an assignable delivery by its exact tracking code',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  trackingCode?: string;
 }
 
 export enum CancellationReason {

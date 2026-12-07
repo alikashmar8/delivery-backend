@@ -1,15 +1,17 @@
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
+import { LiveLocationGateway } from './modules/deliveries/live-location.gateway';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { createOpenApiDocument } from './common/openapi';
 import { appValidationPipe } from './common/pipes/validation.pipe';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
   });
 
@@ -17,6 +19,9 @@ async function bootstrap() {
   const logger = app.get(Logger);
 
   app.useLogger(logger);
+  // Behind Caddy, req.ip must be the client, not the proxy, for per-IP tracking limits and audit.
+  const trustProxy = config.get<number>('app.trustProxy');
+  if (trustProxy) app.set('trust proxy', trustProxy);
   app.use(helmet());
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalPipes(appValidationPipe);
@@ -52,6 +57,7 @@ async function bootstrap() {
     },
   });
 
+  app.get(LiveLocationGateway).attach(app.getHttpServer());
   await app.listen(port, host);
   logger.log(`Application listening on ${host}:${port}`);
   logger.log(`API documentation available at http://${host}:${port}/docs`);

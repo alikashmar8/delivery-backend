@@ -1,6 +1,4 @@
-import { AddPricedSnapshots1700000000015 } from '../src/database/migrations/1700000000015-AddPricedSnapshots';
 import { DeliveryFinancialSnapshot } from '../src/modules/finance/entities/delivery-financial-snapshot.entity';
-import { AddImmutableLedger1700000000014 } from '../src/database/migrations/1700000000014-AddImmutableLedger';
 import { LedgerEntry } from '../src/modules/finance/entities/ledger-entry.entity';
 import { LedgerEvent } from '../src/modules/finance/entities/ledger-event.entity';
 import { randomUUID } from 'node:crypto';
@@ -11,20 +9,6 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import { hash } from 'argon2';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { InitExtensionsAndEnums1700000000000 } from '../src/database/migrations/1700000000000-InitExtensionsAndEnums';
-import { CreateIdentityTables1700000000001 } from '../src/database/migrations/1700000000001-CreateIdentityTables';
-import { CreateBusinessTables1700000000002 } from '../src/database/migrations/1700000000002-CreateBusinessTables';
-import { CreateGeoPricingTables1700000000003 } from '../src/database/migrations/1700000000003-CreateGeoPricingTables';
-import { SeedLebanonRegions1700000000004 } from '../src/database/migrations/1700000000004-SeedLebanonRegions';
-import { CreateDeliveryCore1700000000005 } from '../src/database/migrations/1700000000005-CreateDeliveryCore';
-import { StabilizePhasesZeroToFour1700000000006 } from '../src/database/migrations/1700000000006-StabilizePhasesZeroToFour';
-import { UseCamelCaseColumns1700000000007 } from '../src/database/migrations/1700000000007-UseCamelCaseColumns';
-import { CreateIdempotencyTable1700000000008 } from '../src/database/migrations/1700000000008-CreateIdempotencyTable';
-import { CreateAuditTable1700000000009 } from '../src/database/migrations/1700000000009-CreateAuditTable';
-import { AddDeliveryPricingProvenance1700000000010 } from '../src/database/migrations/1700000000010-AddDeliveryPricingProvenance';
-import { EnforceUniqueAdminRoleAssignments1700000000011 } from '../src/database/migrations/1700000000011-EnforceUniqueAdminRoleAssignments';
-import { AddDriverCapabilityLifecycle1700000000012 } from '../src/database/migrations/1700000000012-AddDriverCapabilityLifecycle';
-import { AddDriverCompensationPlans1700000000013 } from '../src/database/migrations/1700000000013-AddDriverCompensationPlans';
 import { Address } from '../src/modules/addresses/entities/address.entity';
 import { AuditLog } from '../src/modules/audit/entities/audit-log.entity';
 import { BusinessMember } from '../src/modules/businesses/entities/business-member.entity';
@@ -68,24 +52,6 @@ const entities = [
   IdempotencyKey,
   AuditLog,
 ];
-const migrations = [
-  InitExtensionsAndEnums1700000000000,
-  CreateIdentityTables1700000000001,
-  CreateBusinessTables1700000000002,
-  CreateGeoPricingTables1700000000003,
-  SeedLebanonRegions1700000000004,
-  CreateDeliveryCore1700000000005,
-  StabilizePhasesZeroToFour1700000000006,
-  UseCamelCaseColumns1700000000007,
-  CreateIdempotencyTable1700000000008,
-  CreateAuditTable1700000000009,
-  AddDeliveryPricingProvenance1700000000010,
-  EnforceUniqueAdminRoleAssignments1700000000011,
-  AddDriverCapabilityLifecycle1700000000012,
-  AddDriverCompensationPlans1700000000013,
-  AddImmutableLedger1700000000014,
-  AddPricedSnapshots1700000000015,
-];
 
 describe('persistent delivery idempotency through the compiled entrypoint', () => {
   let database: Awaited<ReturnType<typeof createPostgisDatabase>>;
@@ -100,7 +66,9 @@ describe('persistent delivery idempotency through the compiled entrypoint', () =
   let ruleId: string;
 
   beforeAll(async () => {
-    database = await createPostgisDatabase(entities, migrations);
+    database = await createPostgisDatabase(entities, [
+      'dist/database/migrations/*.js',
+    ]);
     const source = database.dataSource;
     const user = await source.getRepository(User).save({
       phone: '+96171000001',

@@ -37,11 +37,15 @@ import {
   AssignDeliveryDto,
   CancelDeliveryDto,
   CreateDeliveryDto,
+  DeliveryQuoteRequestDto,
+  DispatchQueueQueryDto,
   ListDeliveriesQueryDto,
   TransitionDeliveryDto,
 } from './dto/delivery.dto';
 import {
   DeliveryDetailResponseDto,
+  DeliveryQuoteResponseDto,
+  PaginatedDispatchQueueDto,
   DeliveryResponseDto,
   PaginatedDeliveryHistoryResponseDto,
   PaginatedDeliverySummaryResponseDto,
@@ -74,7 +78,7 @@ export class DeliveriesController {
   @ApiUnauthorizedResponse({ description: 'Authentication required' })
   @ApiForbiddenResponse({ description: 'Business not active or not a member' })
   @ApiConflictResponse({
-    description: 'Idempotency key conflict with different payload',
+    description: 'Changed quote or conflicting idempotency key',
   })
   async create(
     @Body() dto: CreateDeliveryDto,
@@ -95,6 +99,7 @@ export class DeliveriesController {
         dto,
       );
       if (cachedResponse) {
+        await this.deliveries.authorizeCreationScope(dto, user.id);
         return cachedResponse;
       }
     }
@@ -106,6 +111,41 @@ export class DeliveriesController {
       idempotencyKey ?? undefined,
     );
     return toDeliveryResponse(delivery);
+  }
+
+  @Post('quote')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Preview server-calculated parcel pricing before confirmation',
+  })
+  @ApiResponse({ status: 200, type: DeliveryQuoteResponseDto })
+  @ApiBadRequestResponse({ description: 'Invalid parcel or payer terms' })
+  @ApiForbiddenResponse({
+    description: 'Business scope or payer override denied',
+  })
+  async previewQuote(
+    @Body() dto: DeliveryQuoteRequestDto,
+    @CurrentUser() user: User,
+  ) {
+    return await this.deliveries.previewQuote(dto, user.id);
+  }
+
+  @Get('dispatch-queue')
+  @UseGuards(RBACGuard)
+  @RequiredRoles(AdminRole.ADMIN)
+  @ApiOperation({
+    summary: 'List eligible unassigned parcels for platform dispatch',
+  })
+  @ApiResponse({ status: 200, type: PaginatedDispatchQueueDto })
+  @ApiForbiddenResponse({ description: 'Active platform admin role required' })
+  async dispatchQueue(
+    @Query() query: DispatchQueueQueryDto,
+    @CurrentUser() user: User,
+  ) {
+    return paginated(
+      await this.deliveries.dispatchQueue(user.id, query),
+      query,
+    );
   }
 
   @Get()

@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, IsNull, Repository } from 'typeorm';
+import { Brackets, IsNull, Repository, type EntityManager } from 'typeorm';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { AuditService } from '../audit/audit.service';
 import type { AuditRequestContext } from '../audit/audit-request-context';
@@ -267,19 +267,32 @@ export class PricingService {
       distanceKm?: number;
       currency?: string;
     },
+    manager?: EntityManager,
   ): Promise<FeeBreakdown> {
     const businessId = params.businessId ?? null;
     if (businessId) {
-      await this.assertBusinessActive(businessId);
-      await this.assertBusinessMember(actorUserId, businessId, false);
+      await this.assertBusinessActive(
+        businessId,
+        manager?.getRepository(Business),
+      );
+      await this.assertBusinessMember(
+        actorUserId,
+        businessId,
+        false,
+        manager?.getRepository(BusinessMember),
+      );
     }
-    await this.assertZoneCompatible(params.zoneId ?? null, businessId);
+    await this.assertZoneCompatible(
+      params.zoneId ?? null,
+      businessId,
+      manager?.getRepository(DeliveryZone),
+    );
 
     const currency = params.currency ?? 'USD';
     if (currency !== 'USD')
       throw new BadRequestException('Only USD is supported');
     const now = new Date();
-    const query = this.repo
+    const query = (manager?.getRepository(PricingRule) ?? this.repo)
       .createQueryBuilder('rule')
       .where('rule.active = true')
       .andWhere('rule.currency = :currency', { currency })
@@ -395,9 +408,10 @@ export class PricingService {
   private async assertZoneCompatible(
     zoneId: string | null,
     businessId: string | null,
+    repository = this.zoneRepo,
   ): Promise<void> {
     if (!zoneId) return;
-    const zone = await this.zoneRepo.findOne({
+    const zone = await repository.findOne({
       where: { id: zoneId, active: true },
     });
     if (!zone)
@@ -431,8 +445,11 @@ export class PricingService {
     await this.assertPlatformAdmin(userId, false);
   }
 
-  private async assertBusinessActive(businessId: string): Promise<void> {
-    const business = await this.businessRepo.findOne({
+  private async assertBusinessActive(
+    businessId: string,
+    repository = this.businessRepo,
+  ): Promise<void> {
+    const business = await repository.findOne({
       where: { id: businessId },
     });
     if (!business) throw new NotFoundException('Business not found');
@@ -445,8 +462,9 @@ export class PricingService {
     userId: string,
     businessId: string,
     manage: boolean,
+    repository = this.memberRepo,
   ): Promise<void> {
-    const member = await this.memberRepo.findOne({
+    const member = await repository.findOne({
       where: {
         userId,
         businessId,

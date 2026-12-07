@@ -1,3 +1,7 @@
+import { AllowUnassignedEarningReplacement1700000000016 } from '../src/database/migrations/1700000000016-AllowUnassignedEarningReplacement';
+import { EnforceMethodCollectableAmount1700000000017 } from '../src/database/migrations/1700000000017-EnforceMethodCollectableAmount';
+import { AddDeliveryEvidenceAndCompletion1700000000018 } from '../src/database/migrations/1700000000018-AddDeliveryEvidenceAndCompletion';
+import { AddConfigurableFeePayer1700000000020 } from '../src/database/migrations/1700000000020-AddConfigurableFeePayer';
 import { AddPricedSnapshots1700000000015 } from '../src/database/migrations/1700000000015-AddPricedSnapshots';
 import { DeliveryFinancialSnapshot } from '../src/modules/finance/entities/delivery-financial-snapshot.entity';
 import { AddImmutableLedger1700000000014 } from '../src/database/migrations/1700000000014-AddImmutableLedger';
@@ -103,6 +107,10 @@ const migrations = [
   AddDriverCompensationPlans1700000000013,
   AddImmutableLedger1700000000014,
   AddPricedSnapshots1700000000015,
+  AllowUnassignedEarningReplacement1700000000016,
+  EnforceMethodCollectableAmount1700000000017,
+  AddDeliveryEvidenceAndCompletion1700000000018,
+  AddConfigurableFeePayer1700000000020,
 ];
 
 // Beirut-ish test square (GeoJSON uses [lng, lat] order).

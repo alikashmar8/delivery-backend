@@ -5,6 +5,7 @@ import { LedgerEntry } from './entities/ledger-entry.entity';
 import { LedgerService } from './ledger.service';
 import type { LedgerEntryInput } from './ledger-event';
 import { financialSnapshotTerms } from './financial-snapshot';
+import { FeePayer } from '../../common/money/fee-payer';
 import {
   BadRequestException,
   ConflictException,
@@ -67,8 +68,61 @@ export class FinanceService {
         driverPlanAssignmentId: assignment.id,
         lockedAt,
       });
+    if (delivery.feeBreakdown?.recognitionPolicy !== 'completed')
+      await this.postAllocationWithManager(
+        manager,
+        delivery,
+        snapshot,
+        driverUserId,
+        actorId,
+        lockedAt,
+        'priced',
+        context,
+      );
+    return snapshot;
+  }
+
+  async completeWithManager(
+    manager: EntityManager,
+    delivery: Delivery,
+    driverUserId: string,
+    actorId: string,
+    context?: AuditRequestContext,
+  ) {
+    const snapshot = await manager
+      .getRepository(DeliveryFinancialSnapshot)
+      .findOneByOrFail({ deliveryId: delivery.id });
+    if (snapshot.eligibleFeeComponents.recognitionPolicy !== 'completed')
+      throw new ConflictException(
+        'Historical recognition policy requires a reviewed migration',
+      );
+    await this.postAllocationWithManager(
+      manager,
+      delivery,
+      snapshot,
+      driverUserId,
+      actorId,
+      new Date(),
+      'completion',
+      context,
+    );
+  }
+
+  private async postAllocationWithManager(
+    manager: EntityManager,
+    delivery: Delivery,
+    terms: DeliveryFinancialSnapshot,
+    driverUserId: string,
+    actorId: string,
+    lockedAt: Date,
+    kind: 'priced' | 'completion',
+    context?: AuditRequestContext,
+  ) {
     const entries: LedgerEntryInput[] = [];
-    if (terms.customerDeliveryFee !== '0')
+    if (
+      terms.customerDeliveryFee !== '0' &&
+      terms.eligibleFeeComponents.feePayer !== FeePayer.RECIPIENT
+    )
       entries.push({
         entryType: 'DELIVERY_FEE_CHARGED',
         amount: terms.customerDeliveryFee,
@@ -101,7 +155,7 @@ export class FinanceService {
     await this.ledger.postWithManager(
       manager,
       {
-        kind: 'priced',
+        kind,
         sourceId: delivery.id,
         createdById: actorId,
         occurredAt: lockedAt.toISOString(),
@@ -109,7 +163,6 @@ export class FinanceService {
       },
       context,
     );
-    return snapshot;
   }
 
   private async effectivePlanWithManager(
@@ -144,10 +197,28 @@ export class FinanceService {
   }
 
   private async assertNoCollection(manager: EntityManager, deliveryId: string) {
-    if (await this.ledger.findEvent('collection', deliveryId, manager))
+    if (
+      (await this.ledger.findEvent('collection', deliveryId, manager)) ||
+      (await manager
+        .getRepository(LedgerEntry)
+        .exists({ where: { deliveryId, entryType: 'COD_COLLECTED' } }))
+    )
       throw new ConflictException(
         'Collected deliveries require the reviewed collection correction workflow',
       );
+    const snapshot = await manager
+      .getRepository(DeliveryFinancialSnapshot)
+      .findOneBy({ deliveryId });
+    if (snapshot?.eligibleFeeComponents.recognitionPolicy === 'completed') {
+      const [row]: { paid: boolean }[] = await manager.query(
+        'SELECT EXISTS (SELECT 1 FROM delivery_payments WHERE "deliveryId"=$1) paid',
+        [deliveryId],
+      );
+      if (row.paid)
+        throw new ConflictException(
+          'Received cash requires the reviewed correction workflow',
+        );
+    }
   }
 
   private async lastEarning(manager: EntityManager, deliveryId: string) {
@@ -230,6 +301,8 @@ export class FinanceService {
     const snapshot = await manager
       .getRepository(DeliveryFinancialSnapshot)
       .findOneByOrFail({ deliveryId: delivery.id });
+    if (snapshot.eligibleFeeComponents.recognitionPolicy === 'completed')
+      return snapshot;
     if (snapshot.driverEarnings !== '0') {
       const previous = await this.lastEarning(manager, delivery.id);
       if (
@@ -273,7 +346,18 @@ export class FinanceService {
     actorId: string,
     context?: AuditRequestContext,
   ) {
-    if (!(await this.ledger.findEvent('priced', deliveryId, manager))) return;
+    if (!(await this.ledger.findEvent('priced', deliveryId, manager))) {
+      if (!(await this.hasSnapshotWithManager(manager, deliveryId))) return;
+      const [row]: { paid: boolean }[] = await manager.query(
+        'SELECT EXISTS (SELECT 1 FROM delivery_payments WHERE "deliveryId" = $1) paid',
+        [deliveryId],
+      );
+      if (row.paid)
+        throw new ConflictException(
+          'Received cash requires the reviewed correction workflow',
+        );
+      return;
+    }
     await this.assertNoCollection(manager, deliveryId);
     // At most one live earning plus the original fee and revenue, regardless of chain length.
     const live = await manager

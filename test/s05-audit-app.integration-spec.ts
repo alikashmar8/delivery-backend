@@ -259,6 +259,7 @@ describe('S05 administration audit through the real HTTP pipeline', () => {
       .set('Authorization', `Bearer ${accessToken}`)
       .set('X-Request-ID', requestId)
       .send({
+        ownerUserId: actor.id,
         name: 'Duplicate S05 business',
         slug: business.slug,
         contactPhone: actor.phone,

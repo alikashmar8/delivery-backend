@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   ParseUUIDPipe,
   Post,
   Query,
@@ -27,7 +28,13 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import { User } from '../users/entities/user.entity';
 import { BusinessesService } from './businesses.service';
-import { CreateBusinessDto } from './dto/business.dto';
+import {
+  CreateBusinessDto,
+  ListUserBusinessesQueryDto,
+  UpdateBusinessFeePayerDto,
+} from './dto/business.dto';
+import { RBACGuard, RequiredRoles } from '../auth/guards/rbac.guard';
+import { AdminRole } from '../users/entities/admin-role-assignment.entity';
 import { BusinessScopeGuard } from './guards/business-scope.guard';
 import { PaginationQueryDto, paginated } from '../../common/dto/pagination.dto';
 import {
@@ -48,22 +55,51 @@ export class BusinessesController {
   constructor(private readonly businessesService: BusinessesService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create new business' })
+  @UseGuards(RBACGuard)
+  @RequiredRoles(AdminRole.SUPER_ADMIN, AdminRole.ADMIN)
+  @ApiOperation({
+    summary: 'Admin: Upgrade a customer to a business',
+    description: 'The customer becomes the owner member (ADR-45).',
+  })
   @ApiResponse({
     status: 201,
     description: 'Business created successfully',
     type: BusinessResponseDto,
   })
   @ApiUnauthorizedResponse({ description: 'Authentication required' })
+  @ApiForbiddenResponse({ description: 'Admin role required' })
+  @ApiNotFoundResponse({ description: 'Active customer not found' })
   @ApiConflictResponse({ description: 'Business slug already exists' })
-  async create(@CurrentUser() user: User, @Body() dto: CreateBusinessDto) {
-    const business = await this.businessesService.create(user.id, {
-      name: dto.name,
-      slug: dto.slug,
-      contactPhone: dto.contactPhone,
-      legalName: dto.legalName,
-    });
+  async create(
+    @CurrentUser() user: User,
+    @Body() dto: CreateBusinessDto,
+    @Req() request: Request,
+  ) {
+    const business = await this.businessesService.create(
+      dto.ownerUserId,
+      {
+        name: dto.name,
+        slug: dto.slug,
+        contactPhone: dto.contactPhone,
+        legalName: dto.legalName,
+      },
+      user.id,
+      getAuditRequestContext(request),
+    );
     return toBusinessResponse(business);
+  }
+
+  @Get()
+  @UseGuards(RBACGuard)
+  @RequiredRoles(AdminRole.SUPER_ADMIN, AdminRole.ADMIN, AdminRole.SUPPORT)
+  @ApiOperation({ summary: "Admin: List a customer's active businesses" })
+  @ApiResponse({ status: 200, type: PaginatedBusinessResponseDto })
+  @ApiForbiddenResponse({ description: 'Admin role required' })
+  async listForUser(@Query() query: ListUserBusinessesQueryDto) {
+    return paginated(
+      await this.businessesService.findUserBusinesses(query.userId, query),
+      query,
+    );
   }
 
   @Get('me')
@@ -98,6 +134,30 @@ export class BusinessesController {
   @ApiNotFoundResponse({ description: 'Business not found' })
   async getBusiness(@Param('id', ParseUUIDPipe) id: string) {
     return await this.businessesService.findSummaryById(id);
+  }
+
+  @Patch(':id/fee-payer')
+  @UseGuards(BusinessScopeGuard)
+  @ApiOperation({
+    summary: 'Set the default fee payer for future business deliveries',
+  })
+  @ApiResponse({ status: 200, type: BusinessResponseDto })
+  @ApiForbiddenResponse({ description: 'Active business owner required' })
+  @ApiNotFoundResponse({ description: 'Business not found or access denied' })
+  async updateFeePayer(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: User,
+    @Body() dto: UpdateBusinessFeePayerDto,
+    @Req() req: Request,
+  ) {
+    return toBusinessResponse(
+      await this.businessesService.updateFeePayer(
+        id,
+        user.id,
+        dto.defaultFeePayer,
+        getAuditRequestContext(req),
+      ),
+    );
   }
 
   @Get(':id/members')

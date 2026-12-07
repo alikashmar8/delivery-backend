@@ -254,6 +254,7 @@ describe('S05 audit through the compiled entrypoint', () => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        ownerUserId: targetUserId,
         name: 'S05 compiled business',
         slug: `s05-compiled-${Date.now()}`,
         contactPhone: '+96171060001',
@@ -270,6 +271,7 @@ describe('S05 audit through the compiled entrypoint', () => {
         'X-Request-ID': requestId,
       },
       body: JSON.stringify({
+        ownerUserId: targetUserId,
         name: 'S05 duplicate business',
         slug: businessBody.slug,
         contactPhone: '+96171060001',

@@ -1,3 +1,4 @@
+import { redactCapabilityPaths, safeRequestUrl } from '../safe-request-url';
 import {
   ExceptionFilter,
   Catch,
@@ -75,22 +76,18 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const errorStack =
         exception instanceof Error ? exception.stack : undefined;
 
-      this.logger.error(
-        `Unexpected exception: ${errorMessage}`,
-        errorStack,
-        {
-          correlationId,
-          method: request.method,
-          path: request.path,
-          ip: request.ip,
-        },
-      );
+      this.logger.error(`Unexpected exception: ${errorMessage}`, errorStack, {
+        correlationId,
+        method: request.method,
+        path: safeRequestUrl(request.path),
+        ip: request.ip,
+      });
     }
 
     response.status(status).json({
       error: {
         code,
-        message,
+        message: redactCapabilityPaths(message),
         details,
         requestId: correlationId,
       },

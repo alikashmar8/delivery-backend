@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { FeePayer } from '../../../common/money/fee-payer';
 import { DeliveryAddress } from '../entities/delivery-address.entity';
 import { DeliveryStatusHistory } from '../entities/delivery-status-history.entity';
 import {
@@ -14,11 +15,11 @@ export class DeliverySummaryResponseDto {
   id!: string;
   @ApiProperty()
   trackingCode!: string;
-  @ApiProperty({ format: 'uuid', nullable: true })
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
   businessId!: string | null;
-  @ApiProperty({ format: 'uuid', nullable: true })
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
   driverId!: string | null;
-  @ApiProperty({ format: 'uuid', nullable: true })
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
   zoneId!: string | null;
   @ApiProperty({ enum: DeliveryStatus })
   status!: DeliveryStatus;
@@ -37,6 +38,10 @@ export class DeliverySummaryResponseDto {
 }
 
 export class DeliveryFeeBreakdownResponseDto {
+  @ApiPropertyOptional({ enum: ['completed'] })
+  recognitionPolicy?: 'completed';
+  @ApiPropertyOptional({ enum: FeePayer })
+  feePayer?: FeePayer;
   @ApiProperty({ format: 'uuid' })
   pricingRuleId!: string;
   @ApiProperty({ type: String, format: 'date-time' })
@@ -83,6 +88,31 @@ export class DeliveryResponseDto extends DeliverySummaryResponseDto {
   feeBreakdown!: DeliveryFeeBreakdown | null;
 }
 
+export class DeliveryQuoteResponseDto {
+  @ApiProperty({ example: 'USD' }) currency!: string;
+  @ApiProperty({ pattern: '^[0-9]+$' }) codAmount!: string;
+  @ApiProperty({ pattern: '^[0-9]+$' }) deliveryFee!: string;
+  @ApiProperty({ pattern: '^[0-9]+$' }) collectableAmount!: string;
+  @ApiProperty({ enum: FeePayer }) feePayer!: FeePayer;
+  @ApiProperty({ pattern: '^[0-9a-f]{64}$' }) quoteFingerprint!: string;
+}
+
+export class DispatchQueueItemDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() trackingCode!: string;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true }) businessId!:
+    string | null;
+  @ApiProperty() version!: number;
+  @ApiProperty({ type: String, format: 'date-time' }) createdAt!: Date;
+}
+
+export class PaginatedDispatchQueueDto {
+  @ApiProperty({ type: () => [DispatchQueueItemDto] })
+  items!: DispatchQueueItemDto[];
+  @ApiProperty() take!: number;
+  @ApiProperty() skip!: number;
+}
+
 export class DeliveryHistoryResponseDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
@@ -107,7 +137,7 @@ export class RecipientResponseDto {
   phone!: string;
   @ApiProperty({ minLength: 2, maxLength: 2, example: 'LB' })
   countryCode!: string;
-  @ApiProperty({ format: 'uuid', nullable: true })
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
   regionId!: string | null;
   @ApiProperty()
   city!: string;
@@ -132,7 +162,7 @@ export class RecipientResponseDto {
 export class PickupAddressResponseDto {
   @ApiProperty({ minLength: 2, maxLength: 2, example: 'LB' })
   countryCode!: string;
-  @ApiProperty({ format: 'uuid', nullable: true })
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
   regionId!: string | null;
   @ApiProperty()
   city!: string;

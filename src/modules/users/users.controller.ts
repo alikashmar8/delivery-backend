@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -33,6 +34,13 @@ import {
   AdminRolesResponseDto,
   toAdminRolesResponse,
 } from './dto/admin-role-response.dto';
+import {
+  CreateCustomerDto,
+  ListUsersQueryDto,
+  PaginatedUserResponseDto,
+} from './dto/customer.dto';
+import { AuthenticatedUserResponseDto } from './dto/user-response.dto';
+import { paginated } from '../../common/dto/pagination.dto';
 import { getAuditRequestContext } from '../audit/audit-request-context';
 
 @ApiTags('Users')
@@ -52,6 +60,39 @@ export class UsersController {
   @ApiUnauthorizedResponse({ description: 'Authentication required' })
   async getMe(@CurrentUser() user: User) {
     return await this.usersService.findUserSummary(user.id);
+  }
+
+  @Get()
+  @UseGuards(RBACGuard)
+  @RequiredRoles(AdminRole.SUPER_ADMIN, AdminRole.ADMIN, AdminRole.SUPPORT)
+  @ApiOperation({ summary: 'Admin: Search accounts by phone, name or email' })
+  @ApiResponse({ status: 200, type: PaginatedUserResponseDto })
+  @ApiForbiddenResponse({ description: 'Admin role required' })
+  async list(@Query() query: ListUsersQueryDto) {
+    return paginated(await this.usersService.list(query), query);
+  }
+
+  @Post()
+  @UseGuards(RBACGuard)
+  @RequiredRoles(AdminRole.SUPER_ADMIN, AdminRole.ADMIN)
+  @ApiOperation({
+    summary: 'Admin: Create a customer account',
+    description:
+      'The customer signs in to the mobile app with an SMS code sent to this phone.',
+  })
+  @ApiResponse({ status: 201, type: AuthenticatedUserResponseDto })
+  @ApiForbiddenResponse({ description: 'Admin role required' })
+  @ApiConflictResponse({ description: 'Phone number already registered' })
+  async createCustomer(
+    @Body() dto: CreateCustomerDto,
+    @CurrentUser() actor: User,
+    @Req() request: Request,
+  ) {
+    return await this.usersService.createCustomer(
+      actor.id,
+      dto,
+      getAuditRequestContext(request),
+    );
   }
 
   @Get(':id')

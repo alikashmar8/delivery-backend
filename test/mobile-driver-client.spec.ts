@@ -162,21 +162,22 @@ describe('driver request recovery (storage/transport boundaries mocked, not devi
     expect(await readPending(adapter, 'owner')).toEqual(expiring);
   });
   it('validates cash without float conversion, including large values and overpayment', () => {
-    expect(cashAmount('9007199254740993', '9007199254740993')).toBe(
+    // Drivers enter dollars; the result is exact cents beyond Number.MAX_SAFE_INTEGER.
+    expect(cashAmount('90071992547409.93', '9007199254740993')).toBe(
       '9007199254740993',
     );
-    expect(usd('9007199254740993')).toBe('$90071992547409.93');
+    expect(usd('9007199254740993')).toBe('USD 90071992547409.93');
+    expect(cashAmount('15', '1500')).toBe('1500');
+    expect(cashAmount('١٥٫٥', '1550')).toBe('1550');
     for (const value of [
       '0',
       '-1',
-      '1.5',
-      '01',
+      '1.555',
       '1e2',
-      ' 1',
-      '101',
-      '99999999999999999999',
+      '15.01',
+      '99999999999999999',
     ]) {
-      expect(() => cashAmount(value, '100')).toThrow('positive USD cents');
+      expect(cashAmount(value, '1500')).toBeNull();
     }
   });
   it('offers only existing driver FSM edges and never a client COMPLETED transition', () => {

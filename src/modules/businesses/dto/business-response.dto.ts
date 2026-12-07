@@ -1,5 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { BusinessMember } from '../entities/business-member.entity';
+import { FeePayer } from '../../../common/money/fee-payer';
+import {
+  BusinessMember,
+  BusinessMemberRole,
+} from '../entities/business-member.entity';
 import { Business } from '../entities/business.entity';
 
 export class BusinessResponseDto {
@@ -15,6 +19,8 @@ export class BusinessResponseDto {
   country!: string;
   @ApiProperty({ example: 'USD' })
   currency!: string;
+  @ApiProperty({ enum: FeePayer })
+  defaultFeePayer!: FeePayer;
   @ApiProperty()
   contactPhone!: string;
   @ApiProperty({ type: String, nullable: true })
@@ -38,9 +44,14 @@ export class BusinessMemberResponseDto {
   createdAt!: Date;
 }
 
+export class MyBusinessResponseDto extends BusinessResponseDto {
+  @ApiProperty({ enum: BusinessMemberRole })
+  role!: BusinessMemberRole;
+}
+
 export class PaginatedBusinessResponseDto {
-  @ApiProperty({ type: () => [BusinessResponseDto] })
-  items!: BusinessResponseDto[];
+  @ApiProperty({ type: () => [MyBusinessResponseDto] })
+  items!: MyBusinessResponseDto[];
   @ApiProperty({ example: 20 })
   take!: number;
   @ApiProperty({ example: 0 })
@@ -64,6 +75,8 @@ export function toBusinessResponse(business: Business): BusinessResponseDto {
     status: business.status,
     country: business.country,
     currency: business.currency,
+    defaultFeePayer:
+      business.settlementConfig?.defaultFeePayer ?? FeePayer.SENDER,
     contactPhone: business.contactPhone,
     legalName: business.legalName,
     createdAt: business.createdAt,

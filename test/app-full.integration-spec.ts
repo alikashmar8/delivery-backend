@@ -39,7 +39,10 @@ import { Delivery } from '../src/modules/deliveries/entities/delivery.entity';
 import { Recipient } from '../src/modules/deliveries/entities/recipient.entity';
 import { PricingRule } from '../src/modules/pricing/entities/pricing-rule.entity';
 import { Region } from '../src/modules/regions/entities/region.entity';
-import { AdminRoleAssignment } from '../src/modules/users/entities/admin-role-assignment.entity';
+import {
+  AdminRole,
+  AdminRoleAssignment,
+} from '../src/modules/users/entities/admin-role-assignment.entity';
 import { DriverCompensationPlan } from '../src/modules/finance/entities/driver-compensation-plan.entity';
 import { DriverPlanAssignment } from '../src/modules/finance/entities/driver-plan-assignment.entity';
 import { DriverProfile } from '../src/modules/users/entities/driver-profile.entity';
@@ -171,6 +174,20 @@ describe('Full AppModule against the migrated PostGIS schema', () => {
     return { user, email };
   }
 
+  let adminAccessToken: string | undefined;
+  async function adminToken() {
+    if (adminAccessToken) return adminAccessToken;
+    const password = 'admin-strong-password-1';
+    const { user, email } = await seedActiveUser(password);
+    await dataSource.getRepository(AdminRoleAssignment).save({
+      userId: user.id,
+      role: AdminRole.ADMIN,
+      active: true,
+    });
+    adminAccessToken = (await loginAs(email, password)).accessToken;
+    return adminAccessToken;
+  }
+
   async function loginAs(email: string, password: string) {
     const response = await request(app.getHttpServer())
       .post('/auth/login/password')
@@ -217,14 +234,26 @@ describe('Full AppModule against the migrated PostGIS schema', () => {
 
     const created = await request(app.getHttpServer())
       .post('/businesses')
-      .set('Authorization', `Bearer ${ownerTokens.accessToken}`)
+      .set('Authorization', `Bearer ${await adminToken()}`)
       .send({
+        ownerUserId: owner.id,
         name: 'F04 Biz',
         slug: `f04-biz-${Date.now()}`,
         contactPhone: owner.phone,
       })
       .expect(201);
     const businessId = created.body.id as string;
+    // ADR-45: a customer cannot upgrade themselves to a business.
+    await request(app.getHttpServer())
+      .post('/businesses')
+      .set('Authorization', `Bearer ${ownerTokens.accessToken}`)
+      .send({
+        ownerUserId: owner.id,
+        name: 'Self upgrade',
+        slug: `f04-self-${Date.now()}`,
+        contactPhone: owner.phone,
+      })
+      .expect(403);
 
     await request(app.getHttpServer())
       .get(`/businesses/${businessId}`)
@@ -245,27 +274,30 @@ describe('Full AppModule against the migrated PostGIS schema', () => {
   });
 
   it('rolls back the owner-membership insert when business creation fails on a duplicate slug', async () => {
-    const firstPassword = 'rollback-strong-password-1';
-    const secondPassword = 'rollback-strong-password-2';
-    const { user: firstOwner } = await seedActiveUser(firstPassword);
-    const firstEmail = `f04-user-${userCounter}@example.com`;
-    const { user: secondOwner } = await seedActiveUser(secondPassword);
-    const secondEmail = `f04-user-${userCounter}@example.com`;
-
-    const firstTokens = await loginAs(firstEmail, firstPassword);
-    const secondTokens = await loginAs(secondEmail, secondPassword);
+    const { user: firstOwner } = await seedActiveUser(
+      'rollback-strong-password-1',
+    );
+    const { user: secondOwner } = await seedActiveUser(
+      'rollback-strong-password-2',
+    );
 
     const slug = `f04-rollback-${Date.now()}`;
     await request(app.getHttpServer())
       .post('/businesses')
-      .set('Authorization', `Bearer ${firstTokens.accessToken}`)
-      .send({ name: 'First', slug, contactPhone: firstOwner.phone })
+      .set('Authorization', `Bearer ${await adminToken()}`)
+      .send({
+        ownerUserId: firstOwner.id,
+        name: 'First',
+        slug,
+        contactPhone: firstOwner.phone,
+      })
       .expect(201);
 
     await request(app.getHttpServer())
       .post('/businesses')
-      .set('Authorization', `Bearer ${secondTokens.accessToken}`)
+      .set('Authorization', `Bearer ${await adminToken()}`)
       .send({
+        ownerUserId: secondOwner.id,
         name: 'Second (duplicate slug)',
         slug,
         contactPhone: secondOwner.phone,
@@ -289,8 +321,9 @@ describe('Full AppModule against the migrated PostGIS schema', () => {
 
     const created = await request(app.getHttpServer())
       .post('/businesses')
-      .set('Authorization', `Bearer ${ownerATokens.accessToken}`)
+      .set('Authorization', `Bearer ${await adminToken()}`)
       .send({
+        ownerUserId: ownerA.id,
         name: 'Lock Biz',
         slug: `f04-lock-${Date.now()}`,
         contactPhone: ownerA.phone,

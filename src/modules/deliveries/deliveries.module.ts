@@ -1,3 +1,14 @@
+import { AuthGuard } from '../auth/guards/auth.guard';
+import { LiveLocationController } from './live-location.controller';
+import { LiveLocationGateway } from './live-location.gateway';
+import { LiveLocationService } from './live-location.service';
+import { LiveLocationStatusSubscriber } from './live-location-status.subscriber';
+import { TrackingController } from './tracking.controller';
+import { TrackingService } from './tracking.service';
+import { TrackingSmsService } from './tracking-sms.service';
+import { DeliveryEvidenceController } from './delivery-evidence.controller';
+import { DeliveryEvidenceService } from './delivery-evidence.service';
+import { PodStorageService } from './pod-storage.service';
 import { FinanceModule } from '../finance/finance.module';
 import { AuditModule } from '../audit/audit.module';
 import { Module } from '@nestjs/common';
@@ -32,8 +43,23 @@ import { Recipient } from './entities/recipient.entity';
     ZonesModule,
     IdempotencyModule,
   ],
-  controllers: [DeliveriesController],
-  providers: [DeliveriesService],
+  controllers: [
+    DeliveriesController,
+    DeliveryEvidenceController,
+    TrackingController,
+    LiveLocationController,
+  ],
+  providers: [
+    DeliveriesService,
+    DeliveryEvidenceService,
+    PodStorageService,
+    TrackingService,
+    TrackingSmsService,
+    AuthGuard,
+    LiveLocationService,
+    LiveLocationStatusSubscriber,
+    LiveLocationGateway,
+  ],
   exports: [DeliveriesService, TypeOrmModule],
 })
 export class DeliveriesModule {}

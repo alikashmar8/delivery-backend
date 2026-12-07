@@ -47,10 +47,10 @@ export class RegisterDto {
     description: 'Required when otpCode is not provided',
   })
   @ValidateIf((dto: RegisterDto) => !dto.otpCode)
-  @ApiProperty({ example: 'Ali Haddad', minLength: 1, maxLength: 255 })
   @IsString()
   verificationToken?: string;
 
+  @ApiProperty({ example: 'Ali Haddad', minLength: 1, maxLength: 255 })
   @IsString()
   @MinLength(1)
   @MaxLength(255)

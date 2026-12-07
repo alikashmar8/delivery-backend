@@ -17,6 +17,7 @@ import { BusinessesService } from '../src/modules/businesses/businesses.service'
 import { BusinessMember } from '../src/modules/businesses/entities/business-member.entity';
 import { Business } from '../src/modules/businesses/entities/business.entity';
 import { BusinessScopeGuard } from '../src/modules/businesses/guards/business-scope.guard';
+import { AdminRoleAssignment } from '../src/modules/users/entities/admin-role-assignment.entity';
 import { User, UserStatus } from '../src/modules/users/entities/user.entity';
 
 const TEST_SECRET = 'test-access-secret-at-least-32-characters';
@@ -93,6 +94,10 @@ describe('backend HTTP smoke (e2e)', () => {
         { provide: getRepositoryToken(User), useValue: userRepo },
         { provide: getRepositoryToken(BusinessMember), useValue: memberRepo },
         { provide: getRepositoryToken(Business), useValue: businessRepo },
+        {
+          provide: getRepositoryToken(AdminRoleAssignment),
+          useValue: { exists: vi.fn().mockResolvedValue(false) },
+        },
         { provide: HealthCheckService, useValue: health },
         {
           provide: HealthIndicatorService,

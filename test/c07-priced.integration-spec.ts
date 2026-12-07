@@ -1,7 +1,15 @@
-import { request as httpRequest } from 'node:http';
+import { AddCodCloseout1700000000021 } from '../src/database/migrations/1700000000021-AddCodCloseout';
+import { AddDriverCharges1700000000023 } from '../src/database/migrations/1700000000023-AddDriverCharges';
+import { JwtService } from '@nestjs/jwt';
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+} from 'node:http';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { AddDeliveryEvidenceAndCompletion1700000000018 } from '../src/database/migrations/1700000000018-AddDeliveryEvidenceAndCompletion';
+import { AddRecipientTracking1700000000019 } from '../src/database/migrations/1700000000019-AddRecipientTracking';
+import { AddConfigurableFeePayer1700000000020 } from '../src/database/migrations/1700000000020-AddConfigurableFeePayer';
 import { createS3Storage } from './helpers/s3-storage';
 import sharp from 'sharp';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
@@ -39,11 +47,19 @@ import { AddDriverCapabilityLifecycle1700000000012 } from '../src/database/migra
 import { AddDriverCompensationPlans1700000000013 } from '../src/database/migrations/1700000000013-AddDriverCompensationPlans';
 import { Address } from '../src/modules/addresses/entities/address.entity';
 import { AuditLog } from '../src/modules/audit/entities/audit-log.entity';
-import { BusinessMember } from '../src/modules/businesses/entities/business-member.entity';
+import { AuditService } from '../src/modules/audit/audit.service';
+import {
+  BusinessMember,
+  BusinessMemberRole,
+} from '../src/modules/businesses/entities/business-member.entity';
+import { LedgerService } from '../src/modules/finance/ledger.service';
 import { Business } from '../src/modules/businesses/entities/business.entity';
 import { DeliveryAddress } from '../src/modules/deliveries/entities/delivery-address.entity';
 import { DeliveryStatusHistory } from '../src/modules/deliveries/entities/delivery-status-history.entity';
-import { Delivery } from '../src/modules/deliveries/entities/delivery.entity';
+import {
+  Delivery,
+  DeliveryStatus,
+} from '../src/modules/deliveries/entities/delivery.entity';
 import { Recipient } from '../src/modules/deliveries/entities/recipient.entity';
 import { IdempotencyKey } from '../src/modules/idempotency/entities/idempotency-key.entity';
 import { PricingRule } from '../src/modules/pricing/entities/pricing-rule.entity';
@@ -104,6 +120,10 @@ const migrations = [
   AllowUnassignedEarningReplacement1700000000016,
   EnforceMethodCollectableAmount1700000000017,
   AddDeliveryEvidenceAndCompletion1700000000018,
+  AddRecipientTracking1700000000019,
+  AddConfigurableFeePayer1700000000020,
+  AddCodCloseout1700000000021,
+  AddDriverCharges1700000000023,
 ];
 
 describe('C07/D01 commercial lifecycle through the compiled API and real PostgreSQL', () => {
@@ -321,6 +341,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     codAmount = '10000',
     key?: string,
     newPolicy = false,
+    feePayer: 'sender' | 'recipient' | null = method === 'cod'
+      ? 'recipient'
+      : null,
   ) {
     const response = await request(baseUrl)
       .post('/deliveries')
@@ -331,6 +354,7 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
         currency: 'USD',
         codAmount,
         paymentMethod: method,
+        ...(feePayer ? { feePayer } : {}),
         pickupAddress: { city: 'Beirut', latitude: 33.9, longitude: 35.5 },
         recipient: {
           name: 'Recipient',
@@ -345,7 +369,7 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     // D02 cases keep the public creation policy and exercise the current journey.
     if (!newPolicy)
       await database.dataSource.query(
-        `UPDATE deliveries SET "feeBreakdown" = "feeBreakdown" - 'recognitionPolicy' WHERE id = $1`,
+        `UPDATE deliveries SET "feeBreakdown" = "feeBreakdown" - 'recognitionPolicy' - 'feePayer' WHERE id = $1`,
         [response.body.id],
       );
     return response.body as {
@@ -353,6 +377,7 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
       version: number;
       deliveryFee: string;
       collectableAmount: string;
+      feeBreakdown: { feePayer: 'sender' | 'recipient' };
     };
   }
   function assign(
@@ -444,10 +469,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
   it('D02 preserves populated rows across migration up/down and refuses incompatible history without repair', async () => {
     const prior = await createPostgisDatabase(
       entities,
-      migrations.filter(
-        (m) =>
-          m !== EnforceMethodCollectableAmount1700000000017 &&
-          m !== AddDeliveryEvidenceAndCompletion1700000000018,
+      migrations.slice(
+        0,
+        migrations.indexOf(EnforceMethodCollectableAmount1700000000017),
       ),
     );
     try {
@@ -538,6 +562,20 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
         await source.transaction(
           async (manager) =>
             await evidenceMigration[direction](manager.queryRunner!),
+        );
+        expect(await repo.findOneByOrFail({ id: original.id })).toEqual(
+          original,
+        );
+        expect(await repo.findOneByOrFail({ id: prepaid.id })).toEqual(prepaid);
+      }
+      await source.transaction(async (manager) => {
+        await evidenceMigration.up(manager.queryRunner!);
+      });
+      const feeMigration = new AddConfigurableFeePayer1700000000020();
+      for (const direction of ['up', 'down', 'up'] as const) {
+        await source.transaction(
+          async (manager) =>
+            await feeMigration[direction](manager.queryRunner!),
         );
         expect(await repo.findOneByOrFail({ id: original.id })).toEqual(
           original,
@@ -900,8 +938,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
   it('uses business ownership for all payment methods and denies foreign access and suspended-business mutation', async () => {
     const created = await request(baseUrl)
       .post('/businesses')
-      .auth(senderToken, { type: 'bearer' })
+      .auth(adminToken, { type: 'bearer' })
       .send({
+        ownerUserId: sender.id,
         name: 'C07 business',
         slug: `c07-${randomUUID()}`,
         contactPhone: '+96171087999',
@@ -1030,15 +1069,7 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
   it('rehearses additive migration up/down/up on populated C06 data without changing prior history', async () => {
     const prior = await createPostgisDatabase(
       entities,
-      migrations.filter(
-        (m) =>
-          ![
-            AddPricedSnapshots1700000000015,
-            AllowUnassignedEarningReplacement1700000000016,
-            EnforceMethodCollectableAmount1700000000017,
-            AddDeliveryEvidenceAndCompletion1700000000018,
-          ].includes(m),
-      ),
+      migrations.slice(0, migrations.indexOf(AddPricedSnapshots1700000000015)),
     );
     try {
       const source = prior.dataSource;
@@ -1662,8 +1693,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     await transition(scheduled.body, 'IN_TRANSIT').expect(200);
     const business = await request(baseUrl)
       .post('/businesses')
-      .auth(senderToken, { type: 'bearer' })
+      .auth(adminToken, { type: 'bearer' })
       .send({
+        ownerUserId: sender.id,
         name: 'D01 business',
         slug: `d01-${randomUUID()}`,
         contactPhone: '+96171087999',
@@ -1766,6 +1798,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     method = 'cod',
     codAmount = '10000',
     businessId?: string,
+    feePayer: 'sender' | 'recipient' | null = method === 'cod'
+      ? 'recipient'
+      : null,
   ) {
     const created = await freshDelivery(
       businessId,
@@ -1773,6 +1808,7 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
       codAmount,
       undefined,
       true,
+      feePayer,
     );
     const driver = await freshDriver();
     const email = `d02-${randomUUID()}@example.test`;
@@ -1851,6 +1887,729 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     ).toBe(204);
     return { uploadId, upload, png };
   }
+
+  it('reconciles sender- and recipient-paid COD using locked terms and owner-only settings', async () => {
+    const source = database.dataSource;
+    const business = (
+      await request(baseUrl)
+        .post('/businesses')
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          ownerUserId: sender.id,
+          name: 'Fee payer acceptance',
+          slug: 'fee-payer-acceptance',
+          contactPhone: '+96171087999',
+        })
+        .expect(201)
+    ).body;
+    const route = `/businesses/${business.id}/fee-payer`;
+    const patch = (token: string, value: string) =>
+      request(baseUrl)
+        .patch(route)
+        .auth(token, { type: 'bearer' })
+        .send({ defaultFeePayer: value });
+    await request(baseUrl)
+      .patch(route)
+      .send({ defaultFeePayer: 'recipient' })
+      .expect(401);
+    await patch(supportToken, 'recipient').expect(404);
+    await patch(senderToken, 'invalid').expect(400);
+    expect(business.defaultFeePayer).toBe('sender');
+    const key = randomUUID();
+    const original = await freshDelivery(
+      business.id,
+      'cod',
+      '10000',
+      key,
+      true,
+      null,
+    );
+    expect(original.collectableAmount).toBe('10000');
+    await patch(senderToken, 'recipient').expect(200);
+    expect(
+      await freshDelivery(business.id, 'cod', '10000', key, true, null),
+    ).toEqual(original);
+    expect(
+      await source
+        .getRepository(AuditLog)
+        .countBy({ entityId: business.id, action: 'business.fee-payer' }),
+    ).toBe(1);
+
+    const memberRepo = source.getRepository(BusinessMember);
+    await memberRepo.save({
+      businessId: business.id,
+      userId: admin.id,
+      role: BusinessMemberRole.OPERATOR,
+    });
+    await patch(adminToken, 'sender').expect(403);
+    const createInput = {
+      businessId: business.id,
+      codAmount: '10000',
+      pickupAddress: { city: 'Beirut', latitude: 33.9, longitude: 35.5 },
+      recipient: {
+        name: 'Recipient',
+        phone: '+96171087999',
+        city: 'Beirut',
+        latitude: 33.9,
+        longitude: 35.5,
+      },
+    };
+    await request(baseUrl)
+      .post('/deliveries')
+      .auth(adminToken, { type: 'bearer' })
+      .send({ ...createInput, feePayer: 'sender' })
+      .expect(403);
+    await request(baseUrl)
+      .post('/deliveries')
+      .auth(senderToken, { type: 'bearer' })
+      .send({ ...createInput, feePayer: null })
+      .expect(400);
+    await request(baseUrl)
+      .post('/deliveries')
+      .auth(senderToken, { type: 'bearer' })
+      .send({ ...createInput, feePayer: 'recipient', paymentMethod: 'account' })
+      .expect(400);
+    await request(baseUrl)
+      .post('/deliveries')
+      .auth(senderToken, { type: 'bearer' })
+      .send({ ...createInput, distanceKm: 50 })
+      .expect(400);
+
+    const ledger = new LedgerService(
+      source.getRepository(LedgerEvent),
+      new AuditService(source.getRepository(AuditLog)),
+    );
+    const balance = () =>
+      ledger.deriveBalance({
+        type: 'business',
+        id: business.id,
+        currency: 'USD',
+      });
+    for (const example of [
+      {
+        override: null,
+        payer: 'recipient',
+        handover: '10500',
+        remainder: '4500',
+        feeCash: '500',
+        senderPayable: 10000n,
+      },
+      {
+        override: 'sender',
+        payer: 'sender',
+        handover: '10000',
+        remainder: '4000',
+        feeCash: '0',
+        senderPayable: 9500n,
+      },
+    ] as const) {
+      const before = BigInt(await balance());
+      const { state, token, driver } = await newJourney(
+        'cod',
+        '10000',
+        business.id,
+        example.override,
+      );
+      expect(state).toMatchObject({
+        collectableAmount: example.handover,
+        feeBreakdown: { feePayer: example.payer },
+      });
+      const snapshot = await source
+        .getRepository(DeliveryFinancialSnapshot)
+        .findOneByOrFail({ deliveryId: state.id });
+      expect(snapshot.eligibleFeeComponents.feePayer).toBe(example.payer);
+      await payment(state, supportToken, '6000').expect(403);
+      const paid = (await payment(state, token, '6000').expect(200)).body;
+      const arrived = await arrive(paid, token);
+      const { uploadId } = await photo(arrived, token);
+      const delivered = (
+        await action(arrived, token, 'DELIVERED', { uploadId }).expect(200)
+      ).body;
+      await payment(
+        delivered,
+        token,
+        (BigInt(example.remainder) + 1n).toString(),
+      ).expect(400);
+      const id = randomUUID();
+      const responses = await Promise.all([
+        payment(delivered, token, example.remainder, id),
+        payment(delivered, token, example.remainder, id),
+      ]);
+      for (const response of responses)
+        expect(response.body, runtimeErrors).toMatchObject({
+          status: 'COMPLETED',
+        });
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+      const [receipt] = await source.query(
+        'SELECT "principalAmount", "feeAmount" FROM delivery_payments WHERE id = $1',
+        [id],
+      );
+      expect(receipt).toEqual({
+        principalAmount: '4000',
+        feeAmount: example.feeCash,
+      });
+      expect(BigInt(await balance()) - before).toBe(example.senderPayable);
+      expect(
+        await ledger.deriveBalance({
+          type: 'driver',
+          id: driver.profile.id,
+          currency: 'USD',
+        }),
+      ).toBe('400');
+      expect(
+        await source.getRepository(LedgerEntry).findOneByOrFail({
+          deliveryId: state.id,
+          entryType: 'PLATFORM_DELIVERY_REVENUE',
+        }),
+      ).toMatchObject({ amount: '100' });
+      expect(example.senderPayable + 400n + 100n).toBe(
+        BigInt(example.handover),
+      );
+    }
+    await expect(
+      source.transaction(
+        async (manager) =>
+          await new AddConfigurableFeePayer1700000000020().down(
+            manager.queryRunner!,
+          ),
+      ),
+    ).rejects.toThrow('after it has been used');
+  });
+
+  function closeoutCall(
+    method: 'post' | 'get',
+    path: string,
+    token = superToken,
+  ) {
+    return request(baseUrl)
+      [method](`/finance/cod${path}`)
+      .auth(token, { type: 'bearer' });
+  }
+
+  async function closeoutBusiness(slug: string) {
+    return (
+      await request(baseUrl)
+        .post('/businesses')
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          ownerUserId: sender.id,
+          name: slug,
+          slug,
+          contactPhone: '+96171087999',
+        })
+        .expect(201)
+    ).body.id as string;
+  }
+
+  async function cashDelivery(
+    state: { id: string; version: number },
+    token: string,
+    installments: string[],
+  ) {
+    const receiptIds: string[] = [];
+    for (const amount of installments) {
+      const id = randomUUID();
+      state = (await payment(state, token, amount, id).expect(200)).body;
+      receiptIds.push(id);
+    }
+    const arrived = await arrive(state, token);
+    const { uploadId } = await photo(arrived, token);
+    await action(arrived, token, 'DELIVERED', { uploadId })
+      .expect(200)
+      .expect(({ body }) => expect(body.status).toBe('COMPLETED'));
+    return receiptIds;
+  }
+
+  it('confirms the customer quote once and dispatches another account’s parcel through COD completion', async () => {
+    const draft = {
+      currency: 'USD',
+      paymentMethod: 'cod',
+      codAmount: '10000',
+      feePayer: 'recipient',
+      pickupAddress: { city: 'Beirut', latitude: 33.89, longitude: 35.5 },
+      recipient: {
+        name: 'Private recipient',
+        phone: '+96171087999',
+        city: 'Beirut',
+        latitude: 33.9,
+        longitude: 35.51,
+      },
+    };
+    const quote = () =>
+      request(baseUrl)
+        .post('/deliveries/quote')
+        .auth(senderToken, { type: 'bearer' });
+    const queue = () =>
+      request(baseUrl).get('/deliveries/dispatch-queue?take=5');
+    await request(baseUrl).post('/deliveries/quote').send(draft).expect(401);
+    await queue().expect(401);
+    await queue().auth(senderToken, { type: 'bearer' }).expect(403);
+    await queue().auth(supportToken, { type: 'bearer' }).expect(403);
+    await quote()
+      .send({ ...draft, distanceKm: 2 })
+      .expect(400);
+    const reviewed = (await quote().send(draft).expect(200)).body;
+    expect(reviewed).toMatchObject({
+      deliveryFee: '500',
+      codAmount: '10000',
+      collectableAmount: '10500',
+      feePayer: 'recipient',
+    });
+    const key = randomUUID();
+    const confirm = () =>
+      request(baseUrl)
+        .post('/deliveries')
+        .auth(senderToken, { type: 'bearer' })
+        .set('Idempotency-Key', key)
+        .send({ ...draft, quoteFingerprint: reviewed.quoteFingerprint });
+    const rules = database.dataSource.getRepository(PricingRule);
+    const tariff = await rules.findOneByOrFail({
+      businessId: IsNull(),
+      zoneId: IsNull(),
+      currency: 'USD',
+    });
+    await rules.update(tariff.id, { baseFee: '700' });
+    try {
+      await confirm().expect(409);
+      expect(
+        await database.dataSource
+          .getRepository(IdempotencyKey)
+          .countBy({ idempotencyKey: key }),
+      ).toBe(0);
+    } finally {
+      await rules.update(tariff.id, { baseFee: '500' });
+    }
+    const [created, replay] = await Promise.all([
+      confirm().expect(201),
+      confirm().expect(201),
+    ]);
+    expect(replay.body.id).toBe(created.body.id);
+    const parcel = created.body;
+    const matchingQueue = () =>
+      queue()
+        .query({ trackingCode: parcel.trackingCode })
+        .auth(adminToken, { type: 'bearer' });
+    expect((await matchingQueue().expect(200)).body.items).toEqual([
+      {
+        id: parcel.id,
+        trackingCode: parcel.trackingCode,
+        businessId: null,
+        version: parcel.version,
+        createdAt: parcel.createdAt,
+      },
+    ]);
+    const driver = await freshDriver();
+    const email = 'dispatch-' + randomUUID() + '@example.test';
+    await database.dataSource
+      .getRepository(User)
+      .update(driver.user.id, { email, passwordHash: await hash(password) });
+    const driverToken = await login(email);
+    await request(baseUrl)
+      .get('/deliveries/' + parcel.id + '/details')
+      .auth(driverToken, { type: 'bearer' })
+      .expect(404);
+    await request(baseUrl)
+      .get('/deliveries/' + parcel.id + '/history')
+      .auth(driverToken, { type: 'bearer' })
+      .expect(404);
+    await assign(parcel, driver.profile.id, senderToken).expect(403);
+    const assigned = (await assign(parcel, driver.profile.id).expect(200)).body;
+    expect((await matchingQueue().expect(200)).body.items).toEqual([]);
+    await assign(parcel, driver.profile.id).expect(409);
+    expect(
+      (
+        await request(baseUrl)
+          .get('/deliveries')
+          .query({ driverId: driver.profile.id })
+          .auth(driverToken, { type: 'bearer' })
+          .expect(200)
+      ).body.items,
+    ).toMatchObject([{ id: parcel.id, status: 'ASSIGNED' }]);
+    await cashDelivery(assigned, driverToken, ['6000', '4500']);
+    const history = (
+      await request(baseUrl)
+        .get('/deliveries/' + parcel.id + '/history')
+        .auth(senderToken, { type: 'bearer' })
+        .expect(200)
+    ).body;
+    expect(
+      history.items.map(({ toStatus }: { toStatus: string }) => toStatus),
+    ).toEqual(expect.arrayContaining(['CREATED', 'ASSIGNED', 'COMPLETED']));
+    const receipts = await database.dataSource.query(
+      'SELECT amount, "principalAmount", "feeAmount" FROM delivery_payments WHERE "deliveryId" = $1 ORDER BY amount DESC',
+      [parcel.id],
+    );
+    expect(receipts).toEqual([
+      { amount: '6000', principalAmount: '6000', feeAmount: '0' },
+      { amount: '4500', principalAmount: '4000', feeAmount: '500' },
+    ]);
+    const entries = await database.dataSource
+      .getRepository(LedgerEntry)
+      .findBy({ deliveryId: parcel.id });
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entryType: 'PLATFORM_DELIVERY_REVENUE',
+          amount: '100',
+        }),
+      ]),
+    );
+    const snapshot = await database.dataSource
+      .getRepository(DeliveryFinancialSnapshot)
+      .findOneByOrFail({ deliveryId: parcel.id });
+    expect(snapshot.eligibleFeeComponents.feePayer).toBe('recipient');
+  });
+
+  it('uses the active business membership and fee payer for quotes and rechecks access on cached creation', async () => {
+    const businessId = await closeoutBusiness('dispatch-tenant');
+    const draft = {
+      businessId,
+      currency: 'USD',
+      codAmount: '10000',
+      pickupAddress: { city: 'Beirut', latitude: 33.89, longitude: 35.5 },
+      recipient: {
+        name: 'Private recipient',
+        phone: '+96171087999',
+        city: 'Beirut',
+        latitude: 33.9,
+        longitude: 35.51,
+      },
+    };
+    const quote = (token: string) =>
+      request(baseUrl)
+        .post('/deliveries/quote')
+        .auth(token, { type: 'bearer' });
+    await quote(supportToken).send(draft).expect(403);
+    const memberships = database.dataSource.getRepository(BusinessMember);
+    const member = await memberships.save({
+      businessId,
+      userId: admin.id,
+      role: BusinessMemberRole.OPERATOR,
+    });
+    await quote(adminToken)
+      .send({ ...draft, feePayer: 'recipient' })
+      .expect(403);
+    const reviewed = (await quote(adminToken).send(draft).expect(200)).body;
+    expect(reviewed).toMatchObject({
+      feePayer: 'sender',
+      collectableAmount: '10000',
+    });
+    const key = randomUUID();
+    const confirm = () =>
+      request(baseUrl)
+        .post('/deliveries')
+        .auth(adminToken, { type: 'bearer' })
+        .set('Idempotency-Key', key)
+        .send({ ...draft, quoteFingerprint: reviewed.quoteFingerprint });
+    const created = (await confirm().expect(201)).body;
+    const query = (token: string) =>
+      request(baseUrl)
+        .get('/deliveries')
+        .query({ businessId })
+        .auth(token, { type: 'bearer' });
+    expect((await query(senderToken).expect(200)).body.items).toMatchObject([
+      { id: created.id },
+    ]);
+    await query(supportToken).expect(403);
+    const queue = () =>
+      request(baseUrl)
+        .get('/deliveries/dispatch-queue')
+        .query({ trackingCode: created.trackingCode })
+        .auth(superToken, { type: 'bearer' });
+    expect((await queue().expect(200)).body.items).toMatchObject([
+      { id: created.id, businessId },
+    ]);
+    await memberships.softDelete(member.id);
+    await confirm().expect(403);
+    await query(adminToken).expect(403);
+    await database.dataSource.query(
+      'UPDATE businesses SET status = $1 WHERE id = $2',
+      ['suspended', businessId],
+    );
+    await quote(senderToken).send(draft).expect(403);
+    expect((await queue().expect(200)).body.items).toEqual([]);
+  });
+
+  function handIn(id: string, amount: string, operationId = randomUUID()) {
+    return closeoutCall('post', `/receipts/${id}/hand-ins`, adminToken).send({
+      id: operationId,
+      amount,
+      reference: operationId,
+    });
+  }
+
+  function reserve(
+    beneficiaryType: 'business' | 'driver',
+    beneficiaryId: string,
+    expectedAmount: string,
+    id = randomUUID(),
+  ) {
+    return closeoutCall('post', '/payouts').send({
+      id,
+      beneficiaryType,
+      beneficiaryId,
+      expectedAmount,
+    });
+  }
+
+  it('reconciles two COD jobs through partial hand-in, payouts, report, and a competing reservation and rollback', async () => {
+    const date = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Beirut',
+    }).format(new Date());
+    const daily = () => closeoutCall('get', `/daily?date=${date}`).expect(200);
+    const before = (await daily()).body;
+    await request(baseUrl).get(`/finance/cod/daily?date=${date}`).expect(401);
+    await closeoutCall('get', `/daily?date=${date}`, senderToken).expect(403);
+    const businessId = await closeoutBusiness('cash-closeout');
+    const first = await newJourney('cod', '10000', businessId, 'recipient');
+    const [r1, r2] = await cashDelivery(first.state, first.token, [
+      '6000',
+      '4500',
+    ]);
+    const second = await freshDelivery(
+      businessId,
+      'cod',
+      '10000',
+      undefined,
+      true,
+      'sender',
+    );
+    const assigned = (await assign(second, first.driver.profile.id).expect(200))
+      .body;
+    const [r3, r4] = await cashDelivery(assigned, first.token, [
+      '6000',
+      '4000',
+    ]);
+    const key = randomUUID();
+    await Promise.all([
+      handIn(r1, '6000', key).expect(201),
+      handIn(r1, '6000', key).expect(201),
+    ]);
+    await handIn(r1, '1').expect(409);
+    await handIn(r2, '4000').expect(201);
+    const shortage = randomUUID();
+    await closeoutCall('post', `/receipts/${r2}/discrepancies`, adminToken)
+      .send({
+        id: shortage,
+        kind: 'shortage',
+        amount: '500',
+        reference: 'cash difference',
+      })
+      .expect(201);
+    await handIn(r3, '6000').expect(201);
+    await handIn(r4, '4000').expect(201);
+    await reserve('business', businessId, '19500').expect(409);
+    await closeoutCall('post', `/discrepancies/${shortage}/resolve`)
+      .send({ reference: 'count' })
+      .expect(409);
+    const partial = (await daily()).body;
+    expect(
+      BigInt(partial.closingDriverCash) - BigInt(before.closingDriverCash),
+    ).toBe(500n);
+    await handIn(r2, '500').expect(201);
+    await closeoutCall('post', `/discrepancies/${shortage}/resolve`)
+      .send({ reference: 'cash remitted' })
+      .expect(201);
+    await closeoutCall('post', '/payouts', adminToken)
+      .send({
+        id: randomUUID(),
+        beneficiaryType: 'business',
+        beneficiaryId: businessId,
+        expectedAmount: '19500',
+      })
+      .expect(403);
+    const competing = await Promise.all([
+      reserve('business', businessId, '19500'),
+      reserve('business', businessId, '19500'),
+    ]);
+    expect(competing.map((r) => r.status).sort()).toEqual([201, 409]);
+    const sender = competing.find((r) => r.status === 201)!.body;
+    const balances = (
+      await closeoutCall('get', '?view=balances&take=100').expect(200)
+    ).body.items;
+    expect(
+      balances.find(
+        (row: { beneficiaryId: string }) => row.beneficiaryId === businessId,
+      ),
+    ).toMatchObject({
+      balance: '19500',
+      reserved: '19500',
+      available: '0',
+      hasClearedCredit: false,
+    });
+    expect(
+      (
+        await closeoutCall('get', `/payouts/${sender.id}/lines`).expect(200)
+      ).body.items
+        .map((line: { amount: string }) => line.amount)
+        .sort(),
+    ).toEqual(['10000', '9500']);
+    const driver = (
+      await reserve('driver', first.driver.profile.id, '800').expect(201)
+    ).body;
+    const query = database.dataSource.query.bind(database.dataSource);
+    await query(`CREATE FUNCTION test_cod_fail() RETURNS trigger AS $$ BEGIN IF NEW.action='cod.payout-paid' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql;
+      CREATE TRIGGER test_cod_fail BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION test_cod_fail()`);
+    try {
+      await closeoutCall('post', `/payouts/${sender.id}/confirm`)
+        .send({ reference: 'sender cash' })
+        .expect(500);
+      expect(
+        (
+          await query('SELECT status FROM cod_payouts WHERE id=$1', [sender.id])
+        )[0].status,
+      ).toBe('reserved');
+      expect(
+        await query('SELECT id FROM ledger_entries WHERE "referenceId"=$1', [
+          sender.id,
+        ]),
+      ).toHaveLength(0);
+    } finally {
+      await query(
+        'DROP TRIGGER test_cod_fail ON audit_logs; DROP FUNCTION test_cod_fail()',
+      );
+    }
+    await Promise.all(
+      [1, 2].map(() =>
+        closeoutCall('post', `/payouts/${sender.id}/confirm`)
+          .send({ reference: 'sender cash' })
+          .expect(201),
+      ),
+    );
+    await closeoutCall('post', `/payouts/${driver.id}/confirm`)
+      .send({ reference: 'driver cash' })
+      .expect(201);
+    await reserve('business', businessId, '19500').expect(409);
+    const after = (await daily()).body;
+    for (const [name, change] of Object.entries({
+      collected: 20500n,
+      handedIn: 20500n,
+      senderPayouts: 19500n,
+      driverPayouts: 800n,
+      closingDriverCash: 0n,
+      closingPlatformCash: 200n,
+    }))
+      expect(BigInt(after[name]) - BigInt(before[name]), name).toBe(change);
+  });
+
+  it('carries low COD fees by beneficiary and releases the driver when the fee is funded', async () => {
+    const businessId = await closeoutBusiness('cash-low-cod');
+    const low = await newJourney('cod', '200', businessId, 'sender');
+    const [receipt] = await cashDelivery(low.state, low.token, ['200']);
+    await handIn(receipt, '200').expect(201);
+    await reserve('business', businessId, '0').expect(409);
+    await reserve('driver', low.driver.profile.id, '400').expect(409);
+    const funded = await newJourney('cod', '10000', businessId, 'recipient');
+    const [fundedReceipt] = await cashDelivery(funded.state, funded.token, [
+      '10500',
+    ]);
+    await handIn(fundedReceipt, '10500').expect(201);
+    const sender = (await reserve('business', businessId, '9700').expect(201))
+      .body;
+    await reserve('driver', low.driver.profile.id, '400').expect(409);
+    await closeoutCall('post', `/payouts/${sender.id}/confirm`)
+      .send({ reference: 'netting batch cash' })
+      .expect(201);
+    await reserve('driver', low.driver.profile.id, '400').expect(201);
+    const noCod = await newJourney('cod', '0', businessId, 'sender');
+    await cashDelivery(noCod.state, noCod.token, []);
+    const id = randomUUID();
+    await closeoutCall('post', `/deliveries/${noCod.state.id}/fee-payments`)
+      .send({ id, amount: '600', reference: 'fee-cash' })
+      .expect(409);
+    const feePayment = () =>
+      closeoutCall('post', `/deliveries/${noCod.state.id}/fee-payments`)
+        .send({ id, amount: '500', reference: 'fee-cash' })
+        .expect((r) =>
+          expect(r.status, JSON.stringify(r.body) + runtimeErrors).toBe(201),
+        );
+    await feePayment();
+    await feePayment();
+    await reserve('driver', noCod.driver.profile.id, '400').expect(201);
+
+    const smallBusiness = await closeoutBusiness('cash-offset-only');
+    const debt = await newJourney('cod', '0', smallBusiness, 'sender');
+    await cashDelivery(debt.state, debt.token, []);
+    const credit = await newJourney('cod', '200', smallBusiness, 'recipient');
+    const [smallReceipt] = await cashDelivery(credit.state, credit.token, [
+      '700',
+    ]);
+    await handIn(smallReceipt, '700').expect(201);
+    const offset = (await reserve('business', smallBusiness, '0').expect(201))
+      .body;
+    expect(offset).toMatchObject({ amount: '0', status: 'paid' });
+    expect(
+      await database.dataSource
+        .getRepository(LedgerEntry)
+        .countBy({ referenceId: offset.id }),
+    ).toBe(0);
+    await reserve('business', smallBusiness, '0').expect(409);
+    await reserve('driver', debt.driver.profile.id, '400').expect(409);
+    await closeoutCall('post', `/deliveries/${debt.state.id}/fee-payments`)
+      .send({
+        id: randomUUID(),
+        amount: '300',
+        reference: 'remaining fee cash',
+      })
+      .expect(201);
+    await reserve('driver', debt.driver.profile.id, '400').expect(201);
+  });
+
+  it('holds a legacy duplicate fee and reverses it once with verified historical payouts', async () => {
+    const businessId = await closeoutBusiness('cash-historical');
+    const delivery = await freshDelivery(
+      businessId,
+      'cod',
+      '10000',
+      undefined,
+      true,
+      'recipient',
+    );
+    const source = database.dataSource;
+    await source.query(
+      `UPDATE deliveries SET "feeBreakdown"="feeBreakdown"-'feePayer' WHERE id=$1`,
+      [delivery.id],
+    );
+    const driver = await freshDriver();
+    const email = `cod-legacy-${randomUUID()}@example.test`;
+    await source
+      .getRepository(User)
+      .update(driver.user.id, { email, passwordHash: await hash(password) });
+    const state = (await assign(delivery, driver.profile.id).expect(200)).body;
+    const [receipt] = await cashDelivery(state, await login(email), ['10500']);
+    await handIn(receipt, '10500').expect(201);
+    await reserve('business', businessId, '9500').expect(409);
+    await reserve('driver', driver.profile.id, '400').expect(409);
+    const id = randomUUID();
+    const review = {
+      id,
+      reference: 'historical receipt and payout evidence',
+      senderPaid: '9500',
+      driverPaid: '400',
+      senderPaidAt: new Date().toISOString(),
+      driverPaidAt: new Date().toISOString(),
+    };
+    await closeoutCall('post', `/deliveries/${delivery.id}/legacy-review`)
+      .send(review)
+      .expect((r) =>
+        expect(r.status, JSON.stringify(r.body) + runtimeErrors).toBe(201),
+      );
+    await closeoutCall('post', `/deliveries/${delivery.id}/legacy-review`)
+      .send(review)
+      .expect((r) =>
+        expect(r.status, JSON.stringify(r.body) + runtimeErrors).toBe(201),
+      );
+    await closeoutCall('post', `/deliveries/${delivery.id}/legacy-review`)
+      .send({ ...review, id: randomUUID() })
+      .expect(409);
+    expect(
+      await source
+        .getRepository(LedgerEntry)
+        .countBy({ deliveryId: delivery.id, entryType: 'REVERSAL' }),
+    ).toBe(1);
+    await reserve('business', businessId, '500').expect(201);
+    await reserve('driver', driver.profile.id, '400').expect(409);
+  });
 
   it('D02 separates partial cash, physical DELIVERED and final COMPLETED with immutable versioned real-storage POD', async () => {
     const journey = await newJourney();
@@ -2284,8 +3043,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     const business = (
       await request(baseUrl)
         .post('/businesses')
-        .auth(senderToken, { type: 'bearer' })
+        .auth(adminToken, { type: 'bearer' })
         .send({
+          ownerUserId: sender.id,
           name: 'D02 sender business',
           slug: `d02-${randomUUID()}`,
           contactPhone: '+96171089999',
@@ -2295,8 +3055,9 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
     const foreign = await newJourney();
     await request(baseUrl)
       .post('/businesses')
-      .auth(foreign.token, { type: 'bearer' })
+      .auth(adminToken, { type: 'bearer' })
       .send({
+        ownerUserId: foreign.driver.user.id,
         name: 'Other tenant',
         slug: `d02-other-${randomUUID()}`,
         contactPhone: '+96171089998',
@@ -2590,6 +3351,174 @@ describe('C07/D01 commercial lifecycle through the compiled API and real Postgre
       driverId: driver.profile.id,
       amount: '400',
     });
+  });
+
+  it('P04 reconciles lost action, handover and receipt responses against the compiled API', async () => {
+    const { state: assigned, token, driver } = await newJourney();
+    const route = `/deliveries/${assigned.id}`;
+    const statusKey = randomUUID();
+    let forward = false;
+    let upstreamStatus: number | undefined;
+    const proxy = createHttpServer((incoming, outgoing) => {
+      if (!forward) {
+        outgoing.destroy();
+        return;
+      }
+      const upstream = httpRequest(
+        baseUrl + incoming.url,
+        {
+          method: incoming.method,
+          headers: incoming.headers,
+        },
+        (reply) => {
+          upstreamStatus = reply.statusCode;
+          reply.resume();
+          reply.once('end', () => outgoing.destroy());
+        },
+      );
+      upstream.once('error', () => outgoing.destroy());
+      incoming.pipe(upstream);
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    async function loseResponse(endpoint: string, body: object, key?: string) {
+      upstreamStatus = undefined;
+      await expect(
+        fetch(proxyUrl + route + endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            ...(key ? { 'Idempotency-Key': key } : {}),
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(2_000),
+        }),
+      ).rejects.toThrow('fetch failed');
+    }
+    const detail = () =>
+      request(baseUrl)
+        .get(route + '/details')
+        .auth(token, { type: 'bearer' })
+        .expect(200);
+    try {
+      const accept = {
+        toStatus: 'ACCEPTED',
+        expectedVersion: assigned.version,
+      };
+      await loseResponse('/actions', accept, statusKey);
+      expect(upstreamStatus).toBeUndefined();
+      expect((await detail()).body.delivery.status).toBe('ASSIGNED');
+
+      forward = true;
+      await loseResponse('/actions', accept, statusKey);
+      expect(upstreamStatus).toBe(200);
+      expect((await detail()).body.delivery.status).toBe('ACCEPTED');
+      await action(assigned, token, 'ACCEPTED', {}, randomUUID()).expect(409);
+      await action(assigned, token, 'ACCEPTED', {}, statusKey).expect(200);
+      expect(
+        await database.dataSource
+          .getRepository(DeliveryStatusHistory)
+          .countBy({
+            deliveryId: assigned.id,
+            toStatus: DeliveryStatus.ACCEPTED,
+          }),
+      ).toBe(1);
+
+      let current = (await detail()).body.delivery;
+      for (const status of ['PICKED_UP', 'IN_TRANSIT', 'ARRIVED']) {
+        current = (await action(current, token, status).expect(200)).body;
+      }
+      const { uploadId } = await photo(current, token);
+      const handoverKey = randomUUID();
+      await loseResponse(
+        '/actions',
+        {
+          expectedVersion: current.version,
+          toStatus: 'DELIVERED',
+          uploadId,
+        },
+        handoverKey,
+      );
+      expect(upstreamStatus).toBe(200);
+      const delivered = (await detail()).body.delivery;
+      expect(delivered.status).toBe('DELIVERED');
+      await action(
+        current,
+        token,
+        'DELIVERED',
+        { uploadId },
+        handoverKey,
+      ).expect(200);
+
+      const receiptId = randomUUID();
+      await loseResponse('/payments', {
+        expectedVersion: delivered.version,
+        receiptId,
+        amount: '10500',
+      });
+      expect(upstreamStatus).toBe(200);
+      await stopCompiledApp();
+      await startCompiledApp();
+      const user = await database.dataSource
+        .getRepository(User)
+        .findOneByOrFail({ id: driver.user.id });
+      const login = await request(baseUrl)
+        .post('/auth/login/password')
+        .send({ email: user.email, password })
+        .expect(200);
+      const expired = new JwtService().sign(
+        { sub: user.id },
+        {
+          secret: 'c07-compiled-access-secret-value',
+          expiresIn: -1,
+        },
+      );
+      await request(baseUrl)
+        .get(route + '/details')
+        .auth(expired, { type: 'bearer' })
+        .expect(401);
+      await payment(delivered, expired, '10500', receiptId).expect(401);
+      const renewed = await request(baseUrl)
+        .post('/auth/refresh')
+        .send({ refreshToken: login.body.refreshToken })
+        .expect(200);
+      const refreshedToken = renewed.body.accessToken as string;
+      const refreshed = await request(baseUrl)
+        .get(route + '/details')
+        .auth(refreshedToken, { type: 'bearer' })
+        .expect(200);
+      expect(refreshed.body.delivery.status).toBe('COMPLETED');
+      await payment(delivered, refreshedToken, '10500', receiptId).expect(200);
+      await payment(delivered, token, '10500', randomUUID()).expect(409);
+
+      const cash = await request(baseUrl)
+        .get(route + '/payments?take=20&skip=0')
+        .auth(token, { type: 'bearer' })
+        .expect(200);
+      expect(cash.body.items).toMatchObject([
+        { id: receiptId, amount: '10500' },
+      ]);
+      const [proof] = await database.dataSource.query(
+        'SELECT count(*)::int AS count FROM proofs_of_delivery WHERE "deliveryId"=$1',
+        [assigned.id],
+      );
+      expect(proof.count).toBe(1);
+      expect(
+        await database.dataSource
+          .getRepository(LedgerEvent)
+          .countBy({ kind: 'completion', sourceId: assigned.id }),
+      ).toBe(1);
+      expect(
+        await database.dataSource
+          .getRepository(LedgerEvent)
+          .countBy({ kind: 'receipt', sourceId: receiptId }),
+      ).toBe(1);
+    } finally {
+      proxy.closeAllConnections();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
   });
 
   it('D02 rejects an interrupted storage transfer and reuses the same upload identity on retry', async () => {

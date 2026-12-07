@@ -90,8 +90,13 @@ export class RedisOtpState implements OtpState {
     ttlMs: number,
   ): Promise<void> {
     const key = challengeKey(phone);
-    await this.redis.hset(key, { h: codeHash, a: '0' });
-    await this.redis.pexpire(key, ttlMs);
+    const results = await this.redis
+      .multi()
+      .hset(key, { h: codeHash, a: '0' })
+      .pexpire(key, ttlMs)
+      .exec();
+    if (!results || results.some(([error]) => error))
+      throw new Error('OTP challenge could not be stored');
   }
 
   async consumeChallenge(

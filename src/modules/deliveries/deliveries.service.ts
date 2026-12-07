@@ -22,9 +22,11 @@ import {
 } from 'typeorm';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { resolveBillableDistance } from '../../common/geo/distance';
+import { FeePayer } from '../../common/money/fee-payer';
 import { parseMoney } from '../../common/money/money';
 import {
   BusinessMember,
+  BusinessMemberRole,
   BusinessMemberStatus,
 } from '../businesses/entities/business-member.entity';
 import {
@@ -32,6 +34,7 @@ import {
   BusinessStatus,
 } from '../businesses/entities/business.entity';
 import { IdempotencyService } from '../idempotency/idempotency.service';
+import { hashPayload } from '../idempotency/idempotency.util';
 import { PricingService } from '../pricing/pricing.service';
 import {
   AdminRole,
@@ -44,9 +47,15 @@ import {
   CancelDeliveryDto,
   CancellationReason,
   CreateDeliveryDto,
+  DeliveryQuoteRequestDto,
+  DispatchQueueQueryDto,
   TransitionDeliveryDto,
 } from './dto/delivery.dto';
-import { toDeliveryResponse } from './dto/delivery-response.dto';
+import {
+  toDeliveryResponse,
+  type DeliveryQuoteResponseDto,
+  type DispatchQueueItemDto,
+} from './dto/delivery-response.dto';
 import {
   AddressKind,
   DeliveryAddress,
@@ -94,54 +103,155 @@ export class DeliveriesService {
     private readonly audit: AuditService,
   ) {}
 
-  async create(
-    dto: CreateDeliveryDto,
+  /**
+   * Returns the sender who owns the order. ADR-45 lets an admin order for a
+   * customer; the customer's own business membership then governs scope.
+   */
+  async authorizeCreationScope(
+    dto: Pick<DeliveryQuoteRequestDto, 'businessId' | 'senderUserId'>,
     actorUserId: string,
-    idempotencyKey?: string,
-  ): Promise<Delivery> {
-    const businessId = dto.businessId ?? null;
-    if (businessId) {
-      await this.assertBusinessActive(businessId, this.businesses);
+  ): Promise<string> {
+    let senderUserId = actorUserId;
+    if (dto.senderUserId !== undefined && dto.senderUserId !== actorUserId) {
+      await this.assertAdmin(actorUserId);
+      const senderActive = await this.dataSource
+        .getRepository(User)
+        .exists({ where: { id: dto.senderUserId, status: UserStatus.ACTIVE } });
+      if (!senderActive)
+        throw new NotFoundException('Active customer not found');
+      senderUserId = dto.senderUserId;
+    }
+    if (dto.businessId) {
+      await this.assertBusinessActive(dto.businessId, this.businesses);
       await this.assertActiveBusinessMember(
-        businessId,
-        actorUserId,
+        dto.businessId,
+        senderUserId,
         this.businessMembers,
       );
     }
+    return senderUserId;
+  }
 
-    // C01: caller distance is untrusted — floor it at the trusted
-    // haversine distance derived from validated coordinates, so a missing
-    // or understated distance can never bypass the per-km fee.
-    const trustedDistanceKm = resolveBillableDistance(
+  private async resolveQuote(
+    dto: DeliveryQuoteRequestDto,
+    actorUserId: string,
+    manager?: EntityManager,
+  ) {
+    const businessId = dto.businessId ?? null;
+    let defaultFeePayer = FeePayer.SENDER;
+    if (businessId) {
+      const business = await (
+        manager?.getRepository(Business) ?? this.businesses
+      ).findOne({
+        where: { id: businessId, status: BusinessStatus.ACTIVE },
+        ...(manager ? { lock: { mode: 'pessimistic_read' as const } } : {}),
+      });
+      if (!business) throw new ForbiddenException('Business is not active');
+      const member = await this.assertActiveBusinessMember(
+        businessId,
+        actorUserId,
+        manager?.getRepository(BusinessMember) ?? this.businessMembers,
+      );
+      if (
+        dto.feePayer !== undefined &&
+        member.role !== BusinessMemberRole.OWNER
+      )
+        throw new ForbiddenException(
+          'Only the business owner can override its fee payer',
+        );
+      defaultFeePayer =
+        business.settlementConfig.defaultFeePayer ?? FeePayer.SENDER;
+    }
+    const feePayer = dto.feePayer ?? defaultFeePayer;
+    const paymentMethod = dto.paymentMethod ?? PaymentMethod.COD;
+    if (feePayer === FeePayer.RECIPIENT && paymentMethod !== PaymentMethod.COD)
+      throw new BadRequestException(
+        'Recipient-paid fees require cash on delivery',
+      );
+    if (feePayer === FeePayer.RECIPIENT && dto.distanceKm !== undefined)
+      throw new BadRequestException(
+        'Recipient-paid fees require a server-calculated distance',
+      );
+
+    const quotedDistanceKm = resolveBillableDistance(
       dto.distanceKm,
-      {
-        latitude: dto.pickupAddress.latitude,
-        longitude: dto.pickupAddress.longitude,
-      },
-      {
-        latitude: dto.recipient.latitude,
-        longitude: dto.recipient.longitude,
-      },
+      dto.pickupAddress,
+      dto.recipient,
     );
     const codAmount = parseMoney(dto.codAmount ?? '0', 'codAmount');
     const zone = await this.zones.findZoneForPoint(
       dto.recipient.longitude,
       dto.recipient.latitude,
       businessId,
+      manager,
     );
-    const fee = await this.pricing.computeFee(actorUserId, {
+    const fee = await this.pricing.computeFee(
+      actorUserId,
+      {
+        businessId,
+        zoneId: zone?.id ?? null,
+        codAmount: codAmount.toString(),
+        distanceKm: quotedDistanceKm,
+        currency: dto.currency,
+      },
+      manager,
+    );
+    const deliveryFee = parseMoney(fee.totalFee, 'deliveryFee');
+    const collectableAmount =
+      codAmount + (feePayer === FeePayer.RECIPIENT ? deliveryFee : 0n);
+    parseMoney(collectableAmount.toString(), 'collectableAmount');
+    const terms = {
       businessId,
       zoneId: zone?.id ?? null,
+      paymentMethod,
+      currency: fee.currency,
       codAmount: codAmount.toString(),
-      distanceKm: trustedDistanceKm,
-      currency: dto.currency,
+      deliveryFee: fee.totalFee,
+      collectableAmount: collectableAmount.toString(),
+      pricingRuleId: fee.pricingRuleId,
+      quotedDistanceKm,
+      feeBreakdown: {
+        ...fee,
+        distanceKm: quotedDistanceKm,
+        recognitionPolicy: 'completed' as const,
+        feePayer,
+      },
+    };
+    const quoteFingerprint = hashPayload({
+      actorUserId,
+      terms,
+      pickup: [dto.pickupAddress.latitude, dto.pickupAddress.longitude],
+      recipient: [dto.recipient.latitude, dto.recipient.longitude],
     });
-    const deliveryFee = parseMoney(fee.totalFee, 'deliveryFee');
-    const paymentMethod = dto.paymentMethod ?? PaymentMethod.COD;
-    const collectableAmount =
-      codAmount + (paymentMethod === PaymentMethod.COD ? deliveryFee : 0n);
-    parseMoney(collectableAmount.toString(), 'collectableAmount');
+    return { terms, quoteFingerprint };
+  }
 
+  async previewQuote(
+    dto: DeliveryQuoteRequestDto,
+    actorUserId: string,
+  ): Promise<DeliveryQuoteResponseDto> {
+    const senderUserId = await this.authorizeCreationScope(dto, actorUserId);
+    const { terms, quoteFingerprint } = await this.resolveQuote(
+      dto,
+      senderUserId,
+    );
+    return {
+      currency: terms.currency,
+      codAmount: terms.codAmount,
+      deliveryFee: terms.deliveryFee,
+      collectableAmount: terms.collectableAmount,
+      feePayer: terms.feeBreakdown.feePayer,
+      quoteFingerprint,
+    };
+  }
+
+  async create(
+    dto: CreateDeliveryDto,
+    actorUserId: string,
+    idempotencyKey?: string,
+  ): Promise<Delivery> {
+    const senderUserId = await this.authorizeCreationScope(dto, actorUserId);
+    const onBehalf = senderUserId !== actorUserId;
     return await this.dataSource.transaction(async (manager) => {
       const deliveryRepo = manager.getRepository(Delivery);
       const recipientRepo = manager.getRepository(Recipient);
@@ -179,36 +289,28 @@ export class DeliveriesService {
         }
       }
 
+      const { terms, quoteFingerprint } = await this.resolveQuote(
+        dto,
+        senderUserId,
+        manager,
+      );
+      if (
+        dto.quoteFingerprint !== undefined &&
+        dto.quoteFingerprint !== quoteFingerprint
+      )
+        throw new ConflictException(
+          'Delivery quote changed. Review a fresh quote before confirming.',
+        );
+
       const delivery = await deliveryRepo.save(
         deliveryRepo.create({
           trackingCode: this.generateTrackingCode(),
           secureTrackingToken: this.generateSecureToken(),
-          createdByUserId: actorUserId,
-          businessId,
+          createdByUserId: senderUserId,
+          ...terms,
           driverId: null,
-          zoneId: zone?.id ?? null,
           status: DeliveryStatus.CREATED,
           version: 1,
-          currency: fee.currency,
-          codAmount: codAmount.toString(),
-          deliveryFee: deliveryFee.toString(),
-          collectableAmount: collectableAmount.toString(),
-          // C01: immutable quote provenance — rule, authoritative inputs,
-          // and full breakdown survive later pricing changes.
-          pricingRuleId: fee.pricingRuleId,
-          quotedDistanceKm: trustedDistanceKm,
-          feeBreakdown: {
-            pricingRuleId: fee.pricingRuleId,
-            pricingRuleEffectiveFrom: fee.pricingRuleEffectiveFrom,
-            distanceKm: trustedDistanceKm,
-            baseFee: fee.baseFee,
-            zoneSurcharge: fee.zoneSurcharge,
-            perKmFee: fee.perKmFee,
-            codFee: fee.codFee,
-            totalFee: fee.totalFee,
-            currency: fee.currency,
-          },
-          paymentMethod,
           notes: dto.notes ?? null,
           scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null,
           pickedUpAt: null,
@@ -261,12 +363,32 @@ export class DeliveriesService {
           deliveryId: delivery.id,
           fromStatus: null,
           toStatus: DeliveryStatus.CREATED,
-          actorType: businessId ? ActorType.BUSINESS : ActorType.USER,
+          actorType: onBehalf
+            ? ActorType.ADMIN
+            : terms.businessId
+              ? ActorType.BUSINESS
+              : ActorType.USER,
           actorId: actorUserId,
           reason: null,
-          note: 'Created',
+          note: onBehalf ? 'Created by admin for customer' : 'Created',
         }),
       );
+      if (onBehalf)
+        await this.audit.recordWithManager(
+          manager,
+          actorUserId,
+          'delivery.create-for-customer',
+          'Delivery',
+          delivery.id,
+          {
+            businessId: terms.businessId,
+            after: {
+              id: delivery.id,
+              trackingCode: delivery.trackingCode,
+              senderUserId,
+            },
+          },
+        );
 
       // Record idempotency key if provided
       if (idempotencyKey) {
@@ -506,6 +628,39 @@ export class DeliveriesService {
     });
   }
 
+  async dispatchQueue(
+    actorUserId: string,
+    filters: DispatchQueueQueryDto,
+  ): Promise<DispatchQueueItemDto[]> {
+    await this.assertAdmin(actorUserId, this.dataSource.manager);
+    const query = this.deliveryRepo
+      .createQueryBuilder('delivery')
+      .select([
+        'delivery.id',
+        'delivery.trackingCode',
+        'delivery.businessId',
+        'delivery.version',
+        'delivery.createdAt',
+      ])
+      .leftJoin(Business, 'business', 'business.id = delivery.businessId')
+      .where('delivery.status = :status AND delivery.driverId IS NULL', {
+        status: DeliveryStatus.CREATED,
+      })
+      .andWhere('(delivery.businessId IS NULL OR business.status = :active)', {
+        active: BusinessStatus.ACTIVE,
+      });
+    if (filters.trackingCode)
+      query.andWhere('delivery.trackingCode = :code', {
+        code: filters.trackingCode.trim(),
+      });
+    return await query
+      .orderBy('delivery.createdAt', 'ASC')
+      .addOrderBy('delivery.id', 'ASC')
+      .offset(filters.skip)
+      .limit(filters.take)
+      .getMany();
+  }
+
   async transitionAsAdmin(
     id: string,
     dto: TransitionDeliveryDto,
@@ -699,6 +854,7 @@ export class DeliveriesService {
         DeliveryStatus.FAILED,
         DeliveryStatus.RETURNED,
         DeliveryStatus.DELIVERED,
+        DeliveryStatus.COMPLETED,
       ].includes(dto.toStatus) &&
       (await this.finance.hasSnapshotWithManager(manager, delivery.id))
     )
@@ -913,9 +1069,9 @@ export class DeliveriesService {
     }
   }
 
-  private async assertAdmin(
+  async assertAdmin(
     userId: string,
-    manager: EntityManager,
+    manager: EntityManager = this.dataSource.manager,
   ): Promise<void> {
     if (
       !(await manager

@@ -11,8 +11,9 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { RBACGuard } from './guards/rbac.guard';
 import { MemoryOtpProvider, OTP_PROVIDER } from './otp/otp-provider';
-import { MemoryOtpState, OTP_STATE } from './otp/otp-state';
+import { MemoryOtpState, OTP_STATE, type OtpState } from './otp/otp-state';
 import { RedisOtpState } from './otp/redis-otp-state';
+import { TwilioSms } from './otp/twilio-sms';
 
 /**
  * OTP backing store selection. `memory` is single-instance state for tests
@@ -52,7 +53,20 @@ function resolveOtpStoreKind(config: ConfigService): 'memory' | 'redis' {
   providers: [
     AuthService,
     RBACGuard,
-    { provide: OTP_PROVIDER, useClass: MemoryOtpProvider },
+    {
+      provide: TwilioSms,
+      inject: [ConfigService, OTP_STATE],
+      useFactory: (config: ConfigService, state: OtpState) =>
+        config.get('SMS_PROVIDER') === 'twilio'
+          ? new TwilioSms(config, state)
+          : null,
+    },
+    {
+      provide: OTP_PROVIDER,
+      inject: [TwilioSms],
+      useFactory: (twilio: TwilioSms | null) =>
+        twilio ?? new MemoryOtpProvider(),
+    },
     {
       provide: OTP_STATE,
       inject: [ConfigService],
@@ -68,6 +82,8 @@ function resolveOtpStoreKind(config: ConfigService): 'memory' | 'redis' {
           port: Number(
             config.get<string>('redis.port') ?? process.env.REDIS_PORT ?? 6379,
           ),
+          password:
+            config.get<string>('redis.password') ?? process.env.REDIS_PASSWORD,
           lazyConnect: true,
           maxRetriesPerRequest: 3,
         });
@@ -78,6 +94,6 @@ function resolveOtpStoreKind(config: ConfigService): 'memory' | 'redis' {
       },
     },
   ],
-  exports: [AuthService, RBACGuard, OTP_PROVIDER, OTP_STATE],
+  exports: [AuthService, RBACGuard, OTP_PROVIDER, OTP_STATE, TwilioSms],
 })
 export class AuthModule {}

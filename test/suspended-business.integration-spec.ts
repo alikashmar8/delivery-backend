@@ -51,6 +51,7 @@ import { DriverCompensationPlan } from '../src/modules/finance/entities/driver-c
 import { DriverPlanAssignment } from '../src/modules/finance/entities/driver-plan-assignment.entity';
 import { DriverProfile } from '../src/modules/users/entities/driver-profile.entity';
 import { RefreshToken } from '../src/modules/users/entities/refresh-token.entity';
+import { BusinessesService } from '../src/modules/businesses/businesses.service';
 import { User } from '../src/modules/users/entities/user.entity';
 import { DeliveryZone } from '../src/modules/zones/entities/delivery-zone.entity';
 import { createPostgisDatabase } from './helpers/postgis-database';
@@ -205,16 +206,14 @@ describe('S02 suspended-business eligibility over real HTTP', () => {
     const ownerTokens = await loginAs(ownerRow.email!, ownerPassword);
     const outsiderTokens = await loginAs(outsiderRow.email!, outsiderPassword);
 
-    const created = await request(app.getHttpServer())
-      .post('/businesses')
-      .set('Authorization', `Bearer ${ownerTokens.accessToken}`)
-      .send({
+    // ADR-45: only an admin upgrades a customer; seed through the service.
+    const { id: businessId } = await app
+      .get(BusinessesService)
+      .create(owner.id, {
         name: 'S02 Biz',
         slug: `s02-biz-${Date.now()}`,
         contactPhone: ownerRow.phone,
-      })
-      .expect(201);
-    const businessId = created.body.id as string;
+      });
 
     // Seed a second member directly (no public add-member route yet).
     const members = dataSource.getRepository(BusinessMember);

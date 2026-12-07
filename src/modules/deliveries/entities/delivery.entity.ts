@@ -1,6 +1,7 @@
 import type { DeliveryFinancialSnapshot } from '../../finance/entities/delivery-financial-snapshot.entity';
 import type { LedgerEntry } from '../../finance/entities/ledger-entry.entity';
 import type { Relation } from 'typeorm';
+import type { FeePayer } from '../../../common/money/fee-payer';
 import {
   Column,
   CreateDateColumn,
@@ -29,6 +30,7 @@ export enum DeliveryStatus {
   IN_TRANSIT = 'IN_TRANSIT',
   ARRIVED = 'ARRIVED',
   DELIVERED = 'DELIVERED',
+  COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
   RESCHEDULED = 'RESCHEDULED',
   RETURNED = 'RETURNED',
@@ -58,6 +60,8 @@ export enum PaymentMethod {
  * strings; distance is km rounded to 6 decimals.
  */
 export interface DeliveryFeeBreakdown {
+  recognitionPolicy?: 'completed';
+  feePayer?: FeePayer;
   pricingRuleId: string;
   pricingRuleEffectiveFrom: string;
   distanceKm: number;

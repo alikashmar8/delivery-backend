@@ -28,6 +28,7 @@ const allowed: Record<ActorKind, string[]> = {
     'CREATED:CANCELLED',
     'ASSIGNED:CANCELLED',
     'RESCHEDULED:IN_TRANSIT',
+    'DELIVERED:COMPLETED',
   ],
   admin: [
     'CREATED:ASSIGNED',
@@ -47,7 +48,7 @@ const allowed: Record<ActorKind, string[]> = {
   ],
 };
 
-describe('D01 exhaustive approved FSM (11 × 11 × 5 actor combinations)', () => {
+describe('D01/D02 exhaustive approved FSM (12 × 12 × 5 actor combinations)', () => {
   for (const actor of Object.keys(allowed) as ActorKind[]) {
     for (const from of Object.values(DeliveryStatus)) {
       for (const to of Object.values(DeliveryStatus)) {

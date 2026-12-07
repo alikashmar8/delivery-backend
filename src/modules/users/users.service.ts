@@ -15,9 +15,11 @@ import {
 import { DriverProfile } from './entities/driver-profile.entity';
 import { User, UserStatus } from './entities/user.entity';
 import {
+  toAuthenticatedUserResponse,
   toUserSummaryResponse,
   UserSummaryResponseDto,
 } from './dto/user-response.dto';
+import type { CreateCustomerDto, ListUsersQueryDto } from './dto/customer.dto';
 
 @Injectable()
 export class UsersService {
@@ -47,15 +49,82 @@ export class UsersService {
   }
 
   async findUserSummary(id: string): Promise<UserSummaryResponseDto> {
-    const [user, dp] = await Promise.all([
+    const [user, dp, roles] = await Promise.all([
       this.userRepo.findOne({ where: { id } }),
       this.driverRepo.findOne({ where: { userId: id } }),
+      this.adminRoleRepo.find({
+        where: { userId: id, active: true },
+        take: 3,
+        order: { role: 'ASC' },
+      }),
     ]);
     if (!user) {
       throw new NotFoundException('User not found');
     }
 
-    return toUserSummaryResponse(user, dp);
+    return toUserSummaryResponse(
+      user,
+      dp,
+      roles.map((assignment) => assignment.role),
+    );
+  }
+
+  async list(query: ListUsersQueryDto) {
+    const qb = this.userRepo
+      .createQueryBuilder('user')
+      .orderBy('user.createdAt', 'DESC')
+      .addOrderBy('user.id', 'DESC')
+      .take(query.take)
+      .skip(query.skip);
+    if (query.search) {
+      // Escape LIKE wildcards so the search text matches literally.
+      const term = `%${query.search.trim().replace(/[\\%_]/g, '\\$&')}%`;
+      qb.where(
+        '(user.phone ILIKE :term OR user.displayName ILIKE :term OR user.email ILIKE :term)',
+        { term },
+      );
+    }
+    return (await qb.getMany()).map(toAuthenticatedUserResponse);
+  }
+
+  /** ADR-45: an admin creates a customer, who then signs in with an SMS code. */
+  async createCustomer(
+    actorId: string,
+    dto: CreateCustomerDto,
+    auditContext?: AuditRequestContext,
+  ) {
+    const phone = dto.phone.replace(/[\s()-]/g, '');
+    return await this.userRepo.manager.transaction(async (manager) => {
+      const users = manager.getRepository(User);
+      if (await users.exists({ where: { phone } }))
+        throw new ConflictException('Phone number already registered');
+      const user = await users.save(
+        users.create({
+          phone,
+          email: dto.email?.trim().toLowerCase() ?? null,
+          displayName: dto.displayName.trim(),
+          passwordHash: null,
+          status: UserStatus.ACTIVE,
+        }),
+      );
+      await this.auditService.recordWithManager(
+        manager,
+        actorId,
+        'user.create',
+        'User',
+        user.id,
+        {
+          after: {
+            id: user.id,
+            displayName: user.displayName,
+            status: user.status,
+          },
+          ipAddress: auditContext?.ipAddress,
+          userAgent: auditContext?.userAgent,
+        },
+      );
+      return toAuthenticatedUserResponse(user);
+    });
   }
 
   async suspend(id: string): Promise<User> {

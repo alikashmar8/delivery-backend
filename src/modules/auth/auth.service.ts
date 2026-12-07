@@ -82,16 +82,15 @@ export class AuthService {
     // message. Provider failures fail closed (503) without storing anything.
     try {
       await this.otpProvider.send(normalizedPhone, code);
+      await this.otpState.requestChallenge(
+        normalizedPhone,
+        this.hashOtp(code),
+        OTP_TTL_MS,
+      );
     } catch (error) {
       if (error instanceof HttpException) throw error;
       throw new ServiceUnavailableException('OTP delivery unavailable');
     }
-    await this.otpState.requestChallenge(
-      normalizedPhone,
-      this.hashOtp(code),
-      OTP_TTL_MS,
-    );
-
     // OTPs and full phone numbers must never be written to application logs.
     return { message: 'OTP sent' };
   }

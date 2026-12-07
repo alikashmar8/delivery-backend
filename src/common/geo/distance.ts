@@ -15,8 +15,8 @@ import { BadRequestException } from '@nestjs/common';
  * - caller supplies `distanceKm` < haversine → reject (400), because no
  *   real route can be shorter than the straight line.
  *
- * Inflating the distance only raises the sender's own fee, so the only
- * fraud vector worth blocking is deflation, which the floor removes.
+ * Only sender-paid deliveries may use a caller-supplied distance above the
+ * floor. Recipient-paid quotes use the server-calculated distance.
  * All distances are rounded to 6 decimals so persisted values and the
  * scaled-integer pricing math stay deterministic.
  */

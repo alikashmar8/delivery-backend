@@ -94,7 +94,7 @@ export class LedgerEntry {
   })
   adjustments?: Relation<LedgerEntry[]>;
   @Column({ type: 'varchar', length: 20 }) referenceType!:
-    'delivery' | 'charge' | 'settlement' | 'adjustment';
+    'delivery' | 'charge' | 'settlement' | 'adjustment' | 'payment';
   @Column({ type: 'uuid' }) referenceId!: string;
   @Column({ type: 'text', nullable: true }) description!: string | null;
   @Column({ type: 'uuid', nullable: true }) createdById!: string | null;

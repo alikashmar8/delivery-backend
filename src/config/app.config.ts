@@ -14,4 +14,5 @@ export default registerAs('app', () => ({
   host: process.env.APP_HOST?.trim() || '127.0.0.1',
   env: process.env.APP_ENV ?? 'development',
   corsOrigins: commaSeparatedValues(process.env.CORS_ORIGINS),
+  trustProxy: Number(process.env.TRUST_PROXY ?? 0),
 }));

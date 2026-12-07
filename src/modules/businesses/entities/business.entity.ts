@@ -1,4 +1,5 @@
 import type { LedgerEntry } from '../../finance/entities/ledger-entry.entity';
+import type { FeePayer } from '../../../common/money/fee-payer';
 import {
   Column,
   CreateDateColumn,
@@ -39,7 +40,7 @@ export class Business {
   currency!: string;
 
   @Column({ type: 'jsonb', name: 'settlementConfig', default: () => "'{}'" })
-  settlementConfig!: Record<string, unknown>;
+  settlementConfig!: Record<string, unknown> & { defaultFeePayer?: FeePayer };
 
   @Column({ type: 'varchar', length: 20, name: 'contactPhone' })
   contactPhone!: string;

@@ -8,6 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, IsNull, Repository } from 'typeorm';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
+import { FeePayer } from '../../common/money/fee-payer';
 import { AuditService } from '../audit/audit.service';
 import type { AuditRequestContext } from '../audit/audit-request-context';
 import {
@@ -20,6 +21,7 @@ import {
   BusinessMemberStatus,
 } from './entities/business-member.entity';
 import { Business, BusinessStatus } from './entities/business.entity';
+import { User, UserStatus } from '../users/entities/user.entity';
 
 @Injectable()
 export class BusinessesService {
@@ -40,10 +42,17 @@ export class BusinessesService {
       contactPhone: string;
       legalName?: string;
     },
+    actorId: string = ownerId,
+    auditContext?: AuditRequestContext,
   ): Promise<Business> {
     return await this.dataSource.transaction(async (manager) => {
       const businessRepo = manager.getRepository(Business);
       const memberRepo = manager.getRepository(BusinessMember);
+      const ownerActive = await manager.getRepository(User).exists({
+        where: { id: ownerId, status: UserStatus.ACTIVE },
+      });
+      if (!ownerActive)
+        throw new NotFoundException('Active customer not found');
       const existing = await businessRepo.findOne({
         where: { slug: data.slug },
       });
@@ -64,6 +73,19 @@ export class BusinessesService {
           role: BusinessMemberRole.OWNER,
           status: BusinessMemberStatus.ACTIVE,
         }),
+      );
+      await this.auditService?.recordWithManager(
+        manager,
+        actorId,
+        'business.create',
+        'Business',
+        business.id,
+        {
+          businessId: business.id,
+          after: { id: business.id, slug: business.slug, ownerUserId: ownerId },
+          ipAddress: auditContext?.ipAddress,
+          userAgent: auditContext?.userAgent,
+        },
       );
       return business;
     });
@@ -114,6 +136,8 @@ export class BusinessesService {
       status: m.business!.status,
       country: m.business!.country,
       currency: m.business!.currency,
+      defaultFeePayer:
+        m.business!.settlementConfig?.defaultFeePayer ?? FeePayer.SENDER,
       contactPhone: m.business!.contactPhone,
       legalName: m.business!.legalName,
       createdAt: m.business!.createdAt,
@@ -122,6 +146,59 @@ export class BusinessesService {
 
   async findSummaryById(id: string): Promise<BusinessResponseDto> {
     return toBusinessResponse(await this.findById(id));
+  }
+
+  async updateFeePayer(
+    id: string,
+    actorId: string,
+    defaultFeePayer: FeePayer,
+    context?: AuditRequestContext,
+  ): Promise<Business> {
+    return await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(Business);
+      const business = await repo.findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!business) throw new NotFoundException('Business not found');
+      if (
+        business.status !== BusinessStatus.ACTIVE ||
+        !(await manager.getRepository(BusinessMember).exists({
+          where: {
+            businessId: id,
+            userId: actorId,
+            role: BusinessMemberRole.OWNER,
+            status: BusinessMemberStatus.ACTIVE,
+            deletedAt: IsNull(),
+          },
+        }))
+      )
+        throw new ForbiddenException('Active business owner required');
+
+      const before =
+        business.settlementConfig.defaultFeePayer ?? FeePayer.SENDER;
+      if (before === defaultFeePayer) return business;
+      business.settlementConfig = {
+        ...business.settlementConfig,
+        defaultFeePayer,
+      };
+      const saved = await repo.save(business);
+      if (this.auditService)
+        await this.auditService.recordWithManager(
+          manager,
+          actorId,
+          'business.fee-payer',
+          'Business',
+          id,
+          {
+            businessId: id,
+            before: { defaultFeePayer: before },
+            after: { defaultFeePayer },
+            ...context,
+          },
+        );
+      return saved;
+    });
   }
 
   async addMember(
